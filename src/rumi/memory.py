@@ -19,6 +19,9 @@ class MemoryBank:
     def __init__(self):
         self.memories = {}
         self.dimension = None
+        self._ids = []
+        self._matrix = None
+        self._norms = None
 
     def add(self, memory):
         v = np.asarray(memory.embedding, dtype=float)
@@ -30,29 +33,35 @@ class MemoryBank:
             raise ValueError("Inconsistent embedding dimensions")
         self.dimension = len(v)
         self.memories[memory.memory_id] = memory
+        self._ids.append(memory.memory_id)
+        self._matrix = v[None, :] if self._matrix is None else np.vstack((self._matrix, v))
+        self._norms = np.linalg.norm(self._matrix, axis=1)
 
     def candidates(self, query_embedding, count):
         q = np.asarray(query_embedding, dtype=float)
         if count < 1 or q.shape != (self.dimension,) or not np.all(np.isfinite(q)) or np.linalg.norm(q) == 0:
             raise ValueError("Invalid query or candidate count")
-        scores = []
-        for key, memory in self.memories.items():
-            v = np.asarray(memory.embedding)
-            score = float(v @ q / (np.linalg.norm(v)*np.linalg.norm(q)))
-            scores.append((key, score))
-        return sorted(scores, key=lambda x: (-x[1], x[0]))[:count]
+        q_norm = np.linalg.norm(q)
+        scores = (self._matrix @ q) / np.maximum(self._norms * q_norm, 1e-12)
+        ids = np.asarray(self._ids, dtype=str)
+        order = np.lexsort((ids, -scores))[:count]
+        return [(self._ids[int(i)], float(scores[int(i)])) for i in order]
 
-    def retrieve(self, query_embedding, candidate_count, top_k, utility=None, weight=0.):
-        if not 1 <= top_k <= candidate_count or not np.isfinite(weight) or weight < 0:
-            raise ValueError("Require 1 <= top_k <= candidate_count and nonnegative weight")
-        candidates = self.candidates(query_embedding, candidate_count)
-        # Utility normalization: p in [0,1] -> 2p-1 in [-1,1], same as cosine.
+    def select_from_candidates(self, candidates, top_k, utility=None, weight=0.):
+        if not 1 <= top_k <= len(candidates) or not np.isfinite(weight) or weight < 0:
+            raise ValueError("Require 1 <= top_k <= candidate count and nonnegative weight")
         scored = [(key, sim + (weight*(2*utility.score(key)-1) if utility else 0.))
                   for key, sim in candidates]
         selected = sorted(scored, key=lambda x: (-x[1], x[0]))[:top_k]
         for key, _ in selected:
             self.memories[key].retrieval_count += 1
         return [key for key, _ in selected]
+
+    def retrieve(self, query_embedding, candidate_count, top_k, utility=None, weight=0.):
+        if not 1 <= top_k <= candidate_count or not np.isfinite(weight) or weight < 0:
+            raise ValueError("Require 1 <= top_k <= candidate_count and nonnegative weight")
+        candidates = self.candidates(query_embedding, candidate_count)
+        return self.select_from_candidates(candidates, top_k, utility, weight)
 
     def save(self, path):
         Path(path).write_text(json.dumps([asdict(m) for m in self.memories.values()], ensure_ascii=False), encoding="utf-8")

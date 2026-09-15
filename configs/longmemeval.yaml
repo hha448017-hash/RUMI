@@ -1,0 +1,18 @@
+data_path: /root/autodl-tmp/Datasets/LongMemEval/longmemeval_s_cleaned.json
+seed: 42
+limit: null
+granularity: session
+embedding_features: 512
+n_groups: 8
+candidate_count: 20
+top_k: 5
+utility_weight: 0.25
+feedback_mode: none  # none for retrieval-only; answer_match after local Qwen is serving
+feedback_noise: 0.0
+answer_mode: retrieval_only  # retrieval_only or qwen
+qwen_base_url: http://127.0.0.1:8000/v1
+qwen_model: Qwen3-14B
+max_tokens: 256
+temperature: 0.6
+top_p: 0.95
+thinking: false

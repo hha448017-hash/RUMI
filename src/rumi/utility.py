@@ -20,10 +20,25 @@ class Estimate:
 
 class UtilityState(ABC):
     def __init__(self, groups):
-        self.groups = dict(groups)
+        self.groups = {}
+        self.counts = {}
+        for memory_id, group in groups.items():
+            self.register(memory_id, group)
         if not self.groups:
             raise ValueError("At least one memory is required")
-        self.counts = {key: [0, 0] for key in groups}
+
+    def register(self, memory_id, group):
+        """Register a newly observed memory without changing its prior."""
+        if memory_id in self.groups:
+            if self.groups[memory_id] != group:
+                raise ValueError("Memory cannot change groups")
+            return
+        self.groups[memory_id] = group
+        self.counts[memory_id] = [0, 0]
+        self._on_register(memory_id, group)
+
+    def _on_register(self, memory_id, group):
+        return None
 
     def update(self, memory_id, observed_feedback):
         if observed_feedback not in (0, 1):
@@ -59,7 +74,6 @@ def _betaln(a, b):
 
 class HierarchicalUtility(UtilityState):
     def __init__(self, groups, concentration=12., grid_size=81):
-        super().__init__(groups)
         if not math.isfinite(concentration) or concentration <= 0 or grid_size < 11:
             raise ValueError("Positive concentration and grid_size >= 11 required")
         self.concentration = concentration
@@ -67,9 +81,12 @@ class HierarchicalUtility(UtilityState):
         self.a = concentration * self.grid
         self.b = concentration * (1-self.grid)
         self.members = {}
-        for key, group in self.groups.items():
-            self.members.setdefault(group, []).append(key)
         self.cache = {}
+        super().__init__(groups)
+
+    def _on_register(self, memory_id, group):
+        self.members.setdefault(group, []).append(memory_id)
+        self.cache.pop(group, None)
 
     def update(self, memory_id, observed_feedback):
         super().update(memory_id, observed_feedback)

@@ -41,3 +41,59 @@ class QwenClient:
         if c["tools"]:
             body.update(tools=c["tools"], tool_choice=c["tool_choice"])
         return self._request("/chat/completions", body)
+
+
+class TransformersQwenClient:
+    """Run a local Qwen checkpoint directly when vLLM is unavailable."""
+
+    def __init__(self, config):
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        self.config = dict(config)
+        model_path = self.config["model_path"]
+        self.torch = torch
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+        dtype = getattr(torch, self.config.get("torch_dtype", "bfloat16"))
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model_path, torch_dtype=dtype, device_map="auto", low_cpu_mem_usage=True,
+            trust_remote_code=True,
+        )
+        self.model.eval()
+        self.input_device = next(self.model.parameters()).device
+
+    def health(self):
+        return {"data": [{"id": self.config.get("served_model_name", "Qwen3-14B")}]} 
+
+    def _prompt(self, messages):
+        kwargs = {"tokenize": False, "add_generation_prompt": True}
+        try:
+            return self.tokenizer.apply_chat_template(
+                messages, enable_thinking=bool(self.config.get("thinking", False)), **kwargs
+            )
+        except TypeError:
+            return self.tokenizer.apply_chat_template(messages, **kwargs)
+
+    def chat(self, messages):
+        prompt = self._prompt(messages)
+        inputs = self.tokenizer(
+            prompt, return_tensors="pt", truncation=True,
+            max_length=int(self.config.get("max_input_tokens", 16000)),
+        )
+        inputs = {key: value.to(self.input_device) for key, value in inputs.items()}
+        generation = {
+            "max_new_tokens": int(self.config.get("max_tokens", 256)),
+            "pad_token_id": self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
+            "do_sample": float(self.config.get("temperature", 0.6)) > 0,
+        }
+        if generation["do_sample"]:
+            generation.update({
+                "temperature": float(self.config.get("temperature", 0.6)),
+                "top_p": float(self.config.get("top_p", 0.95)),
+            })
+        self.torch.manual_seed(int(self.config.get("seed", 42)))
+        with self.torch.inference_mode():
+            output = self.model.generate(**inputs, **generation)
+        prompt_tokens = inputs["input_ids"].shape[1]
+        text = self.tokenizer.decode(output[0][prompt_tokens:], skip_special_tokens=True)
+        return {"choices": [{"message": {"content": text}}]}
