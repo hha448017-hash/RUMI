@@ -85,7 +85,7 @@ RUMI 是一个**记忆效用建模方法**，不是一个新的 benchmark。正�
 - 固定 LongMemEval-S cleaned 的数据路径、500 问题顺序、session granularity、seed 和配置快照。
 - 完成数据适配：去空 turn、去重完全重复 session、按时间排序，并输出 manifest/诊断。
 - 完成 MemoryBank、独立/层次效用状态、在线 runner、本地 Qwen3-14B Transformers 后端。
-- 测试集当前为 21 个单元测试；每次运行保留 `config.yaml`、`summary.json`、`dataset_manifest.json`、`records.jsonl` 和 `progress.json`。
+- 测试集当前为 27 个单元测试；每次运行保留 `config.yaml`、`summary.json`、`dataset_manifest.json`、`records.jsonl` 和 `progress.json`。
 
 ### Phase 1：合成机制实验（M1/M2 pilot、M3 和 M4 审计已完成）
 
@@ -115,11 +115,18 @@ Phase 2 结果：`structured_clean` 的 task success 为 M0/M1/M2/M3/M4 = 0.6357
 
 当前已有的 Hash-TFIDF + Qwen 运行属于 smoke/diagnostic，不是最终论文证据。正式版按以下顺序补齐：
 
-1. 加入可复现的 BM25 和至少一种本地 dense encoder；所有方法共享相同 candidate 数、Top-K、历史顺序和 reader。
+1. 已加入可复现的 BM25；仍需加入至少一种本地 dense encoder。所有方法共享相同 candidate 数、Top-K、历史顺序和 reader。
 2. 运行 M0–M3 的 retrieval-only 版本，报告按五类能力/问题类型分层的 R@1/5/10/20、evidence hit rate、session/turn recall、延迟和内存开销。
 3. 再运行本地 Qwen3-14B reader；使用官方评估脚本/协议或明确记录的独立 judge，不把 substring match 当作最终 QA 指标。
 4. 报告答案准确率、拒答/幻觉、证据召回与 QA 的联合结果，并做 paired bootstrap 置信区间。
 5. 做标签泄漏审计：答案会话 ID只出现在评估字段；效用更新只使用运行时可见反馈。
+
+#### Phase 3 当前进度（2026-09-16）
+
+- 已加入在线、确定性的 BM25 session 检索基线（`configs/longmemeval-bm25.yaml`），并让 runner 为每个问题保存完整 candidate/ranking trace；BM25 与 Hash-TFIDF 共用相同 candidate 数、Top-K、历史顺序和效用重排逻辑。
+- 已加入流式 `records.jsonl` evaluator：按方法和 question type 汇总 R@1/5/10/20、evidence hit rate、可用时的 answer accuracy、反馈次数，并对旧版只有 selected top-k 的记录标记可评估深度，避免把 R@10/R@20 误报为 0。
+- 已在既有 500 问题 retrieval-only 运行上验证 evaluator：`/root/autodl-tmp/RUMI/runs/longmemeval-retrieval-500-v3/evaluation.json`；该旧运行没有完整 ranking trace，因此 R@10/R@20 保留为不可用，而不是补算。
+- 当前 2GB CPU 容器没有启动 BM25 全量重跑，也没有加载 Qwen；正式 Phase 3 需要切换到标准 GPU/更高内存状态后，先跑 Hash-TFIDF 与 BM25 retrieval-only，再固定配置加入 dense encoder 和 Qwen reader。
 
 ### Phase 4：跨 benchmark 泛化
 
@@ -151,7 +158,8 @@ Phase 2 结果：`structured_clean` 的 task success 为 M0/M1/M2/M3/M4 = 0.6357
 - Phase 1 静态 pilot 已完成：`/root/autodl-tmp/RUMI/runs/phase1-static-20260916`，40/40 单元，约 18 秒，CPU-only。
 - M3 及 20-seed 配置已实现（远程 commit `fd911cc`）；扩展运行目录为 `/root/autodl-tmp/RUMI/runs/phase1-static-m3-20260916`，240/240 单元已完成，约 136 秒，CPU-only。
 - M4 `EstimatedNoiseHierarchicalUtility`、先验匹配和非对称噪声配置已实现（远程 commit `dfd282b`）；审计运行目录为 `/root/autodl-tmp/RUMI/runs/phase1-noise-audit-20260916`，480/480 单元已完成，约 310 秒，CPU-only。
-- 当前测试集为 25 个单元测试；已知率 M3 与未知率 M4 的限制和估计偏差均已写入 summary/计划。
+- 已知率 M3 与未知率 M4 的限制和估计偏差均已写入 summary/计划。
+- 当前测试集为 27 个单元测试；BM25 与流式 LongMemEval evaluator 已通过测试。
 - Phase 2 受控多记忆运行已完成：`/root/autodl-tmp/RUMI/runs/phase2-controlled-20260916`，600/600 单元，约 754 秒，CPU-only。
 
 ### 当前诊断结果的正确解读
@@ -160,11 +168,11 @@ Qwen 500 条结果中，M0/M1/M2 的 QA accuracy 分别约为 0.074/0.078/0.066�
 
 ## 8. 明确的下一步执行顺序
 
-1. 固化本文件和当前代码/配置，先跑全量测试。
+1. 固化本文件和当前代码/配置，先跑全量测试（当前 27/27 通过）。
 2. 已完成当前 M3/M4 审计；M4 的未知噪声率版本必须保留“有信息先验/不可识别”的限制。
 3. Phase 2 已完成；结果表明需要单独研究多记忆 credit assignment，不能把效用恢复指标直接等同于任务收益。
-4. 实现官方/可复现的 BM25、dense encoder 和 LongMemEval QA evaluator。
-5. 在机制与受控 Agent 门槛通过后，重跑 LongMemEval-S retrieval-only，再跑 Qwen reader；之后才做 LoCoMo/MemoryAgentBench 泛化。
+4. 在标准 GPU/更高内存状态下，运行 Hash-TFIDF 与 BM25 的 LongMemEval-S retrieval-only 全量对照，并用 `scripts/evaluate_longmemeval.py` 生成分层指标。
+5. 冻结检索配置后加入本地 dense encoder 和 Qwen reader，随后再做 LoCoMo/MemoryAgentBench 泛化。
 
 除非用户改变研究问题，这个顺序不再以“先把更多 GPU 跑完”为目标；每一阶段都有可检查的产物和进入下一阶段的条件。
 

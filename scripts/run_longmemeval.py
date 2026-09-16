@@ -12,7 +12,7 @@ import numpy as np
 import yaml
 
 from rumi.longmemeval import (HashTfidfEncoder, LongMemEvalDataset, add_sessions,
-                              answer_match, new_methods)
+                              BM25Index, answer_match, new_methods)
 from rumi.qwen import QwenClient, TransformersQwenClient
 
 
@@ -42,6 +42,9 @@ def main():
         raise ValueError("Require 1 <= top_k <= candidate_count")
     if config["feedback_mode"] == "answer_match" and config["answer_mode"] != "qwen":
         raise ValueError("answer_match feedback requires qwen answers")
+    retrieval_backend = config.get("retrieval_backend", "hash_tfidf")
+    if retrieval_backend not in ("hash_tfidf", "bm25"):
+        raise ValueError("retrieval_backend must be hash_tfidf or bm25")
     progress_every = int(config.get("progress_every", 1))
     if progress_every < 1:
         raise ValueError("progress_every must be a positive integer")
@@ -50,6 +53,8 @@ def main():
     dataset = LongMemEvalDataset.load(config["data_path"], config.get("limit"))
     encoder = HashTfidfEncoder(config["embedding_features"])
     methods = new_methods(config["n_groups"])
+    bm25_indexes = ({name: BM25Index(config.get("bm25_k1", 1.2), config.get("bm25_b", .75))
+                     for name in methods} if retrieval_backend == "bm25" else {})
     ordered_examples = dataset.chronological()
     records_path = out / "records.jsonl"
     progress_path = out / "progress.json"
@@ -79,18 +84,28 @@ def main():
     records_handle = records_path.open("w", encoding="utf-8")
     for index, example in enumerate(ordered_examples):
         for method in methods.values():
-            add_sessions(method, example.sessions, encoder)
+            new_sessions = add_sessions(method, example.sessions, encoder)
+            if retrieval_backend == "bm25":
+                for session in new_sessions:
+                    bm25_indexes[method.name].add(session.session_id, session.text)
         query = encoder.encode([example.question])[0]
         for method in methods.values():
-            candidates = method.bank.candidates(query, min(config["candidate_count"], len(method.bank.memories)))
+            candidate_count = min(config["candidate_count"], len(method.bank.memories))
+            if retrieval_backend == "bm25":
+                candidates = bm25_indexes[method.name].candidates(example.question, candidate_count)
+            else:
+                candidates = method.bank.candidates(query, candidate_count)
             before = {key: method.utility.score(key) for key, _ in candidates} if method.utility else {}
             if method.name == "similarity":
                 selected = method.bank.select_from_candidates(candidates,
                                                               min(config["top_k"], len(candidates)))
+                ranked_ids = method.bank.rank_from_candidates(candidates)
             else:
                 selected = method.bank.select_from_candidates(candidates,
                                                               min(config["top_k"], len(candidates)),
                                                               method.utility, config["utility_weight"])
+                ranked_ids = method.bank.rank_from_candidates(candidates, method.utility,
+                                                              config["utility_weight"])
             selected_set = set(selected)
             evidence_hit = len(selected_set & example.answer_session_ids)
             response = None
@@ -113,10 +128,12 @@ def main():
             after = {key: method.utility.score(key) for key in selected} if method.utility else {}
             row = {"index": index, "question_id": example.question_id, "question_type": example.question_type,
                    "question_date": example.question_date, "method": method.name,
+                   "retrieval_backend": retrieval_backend,
                    "memory_bank_size": len(method.bank.memories), "candidate_count": len(candidates),
+                   "candidate_ids": [key for key, _ in candidates], "ranked_ids": ranked_ids,
                    "selected_ids": selected, "evidence_session_ids": sorted(example.answer_session_ids),
                    "evidence_hit_count": evidence_hit, "evidence_recall_at_k": evidence_hit / max(1, len(example.answer_session_ids)),
-                   "reranked": int(method.name != "similarity" and selected != [key for key, _ in candidates[:len(selected)]]),
+                   "reranked": int(method.name != "similarity" and selected != ranked_ids[:len(selected)]),
                    "utility_before": before, "utility_after": after,
                    "feedback_available": int(observed is not None), "observed_feedback": observed,
                    "answer_correct": correct, "response": response}
@@ -135,12 +152,17 @@ def main():
                       f"records={completed_records}/{total_records} "
                       f"elapsed={time.time() - run_started:.1f}s", flush=True)
     records_handle.close()
+    limitations = [
+        "Evidence labels are evaluation-only and never enter utility updates.",
+        "Task-level feedback is propagated to all selected memories; this is an explicit noisy credit-assignment stress test.",
+        "Answer matching is substring-based and should be supplemented by the official judge for paper reporting.",
+    ]
+    if retrieval_backend == "hash_tfidf":
+        limitations.append("Hash-TFIDF is a deterministic lexical baseline, not a learned semantic encoder.")
+    else:
+        limitations.append("BM25 is a deterministic lexical baseline; it is not a learned semantic encoder.")
     summary = {"dataset": dataset.manifest(), "config": config, "questions": len(dataset.examples),
-               "methods": {}, "limitations": [
-                   "Evidence labels are evaluation-only and never enter utility updates.",
-                   "Task-level feedback is propagated to all selected memories; this is an explicit noisy credit-assignment stress test.",
-                   "Hash-TFIDF is a deterministic lexical baseline, not a learned semantic encoder.",
-                   "Answer matching is substring-based and should be supplemented by the official judge for paper reporting."]}
+               "methods": {}, "limitations": limitations}
     for name in methods:
         subset = [r for r in records if r["method"] == name]
         def avg(key):

@@ -10,9 +10,11 @@ from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 from typing import Iterable
+from collections import Counter
 
 import numpy as np
 
@@ -185,6 +187,57 @@ class HashTfidfEncoder:
         return values / np.maximum(norms, 1e-12)
 
 
+class BM25Index:
+    """Small deterministic online BM25 index for benchmark baselines.
+
+    Documents are added as sessions arrive, so query-time scores never use
+    future sessions.  Ties are broken by session ID for reproducibility.
+    """
+
+    def __init__(self, k1=1.2, b=.75):
+        if not (math.isfinite(k1) and k1 > 0 and math.isfinite(b) and 0 <= b <= 1):
+            raise ValueError("BM25 requires k1>0 and b in [0,1]")
+        self.k1 = float(k1)
+        self.b = float(b)
+        self.documents = {}
+        self.document_frequency = Counter()
+        self.total_length = 0
+
+    def __len__(self):
+        return len(self.documents)
+
+    def add(self, document_id, text):
+        document_id = str(document_id)
+        if document_id in self.documents:
+            return
+        tokens = _TOKEN.findall((text or "").lower())
+        counts = Counter(tokens)
+        self.documents[document_id] = (counts, len(tokens))
+        self.total_length += len(tokens)
+        self.document_frequency.update(counts.keys())
+
+    def candidates(self, query, count):
+        if count < 1 or not self.documents:
+            raise ValueError("BM25 requires a positive count and at least one document")
+        query_terms = set(_TOKEN.findall((query or "").lower()))
+        n_documents = len(self.documents)
+        average_length = self.total_length / max(1, n_documents)
+        scores = []
+        for document_id, (term_counts, length) in self.documents.items():
+            score = 0.0
+            for term in query_terms:
+                frequency = term_counts.get(term, 0)
+                if not frequency:
+                    continue
+                df = self.document_frequency[term]
+                idf = math.log(1. + (n_documents - df + .5) / (df + .5))
+                denominator = frequency + self.k1 * (1. - self.b + self.b * length / max(1e-12, average_length))
+                score += idf * frequency * (self.k1 + 1.) / denominator
+            scores.append((document_id, score))
+        scores.sort(key=lambda item: (-item[1], item[0]))
+        return scores[:min(int(count), n_documents)]
+
+
 class OnlineGrouper:
     """Assign groups from content as sessions arrive, without future fitting."""
     def __init__(self, n_groups=8):
@@ -228,7 +281,7 @@ def new_methods(n_groups=8, concentration=12., grid_size=81):
 def add_sessions(method: OnlineMethod, sessions: Iterable[LongMemSession], encoder: HashTfidfEncoder):
     new_rows = [s for s in sessions if s.session_id not in method.memories_seen]
     if not new_rows:
-        return
+        return []
     vectors = encoder.encode([s.text for s in new_rows])
     groups = {}
     for session, vector in zip(new_rows, vectors):
@@ -249,6 +302,7 @@ def add_sessions(method: OnlineMethod, sessions: Iterable[LongMemSession], encod
         else:
             for key, group in groups.items():
                 method.utility.register(key, group)
+    return new_rows
 
 
 def normalize_answer(value):

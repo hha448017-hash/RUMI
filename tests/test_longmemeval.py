@@ -1,7 +1,7 @@
 import json
 import pytest
-from rumi.longmemeval import (HashTfidfEncoder, LongMemEvalDataset, OnlineGrouper,
-                              answer_match, parse_benchmark_date)
+from rumi.longmemeval import (BM25Index, HashTfidfEncoder, LongMemEvalDataset,
+                              OnlineGrouper, answer_match, parse_benchmark_date)
 
 
 def fixture(tmp_path):
@@ -49,3 +49,16 @@ def test_hash_encoder_and_online_groups():
 def test_answer_match_is_deterministic():
     assert answer_match("The answer is: A cat slept.", "A cat slept")
     assert not answer_match("I do not know", "A cat slept")
+
+
+def test_bm25_is_online_and_deterministic():
+    index = BM25Index()
+    index.add("s2", "road car")
+    index.add("s1", "cat sleeps")
+    assert len(index) == 2
+    assert index.candidates("cat", 2)[0][0] == "s1"
+    # A missing term produces a deterministic ID tie rather than depending on
+    # dictionary insertion order.
+    assert [key for key, _ in index.candidates("missing", 2)] == ["s1", "s2"]
+    index.add("s1", "future replacement")
+    assert index.candidates("cat", 2)[0][0] == "s1"

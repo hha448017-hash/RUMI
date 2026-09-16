@@ -50,12 +50,18 @@ class MemoryBank:
     def select_from_candidates(self, candidates, top_k, utility=None, weight=0.):
         if not 1 <= top_k <= len(candidates) or not np.isfinite(weight) or weight < 0:
             raise ValueError("Require 1 <= top_k <= candidate count and nonnegative weight")
+        ranked = self.rank_from_candidates(candidates, utility, weight)
+        for key in ranked[:top_k]:
+            self.memories[key].retrieval_count += 1
+        return ranked[:top_k]
+
+    def rank_from_candidates(self, candidates, utility=None, weight=0.):
+        """Return the full deterministic utility-adjusted candidate ranking."""
+        if not candidates or not np.isfinite(weight) or weight < 0:
+            raise ValueError("Candidates must be nonempty and weight nonnegative")
         scored = [(key, sim + (weight*(2*utility.score(key)-1) if utility else 0.))
                   for key, sim in candidates]
-        selected = sorted(scored, key=lambda x: (-x[1], x[0]))[:top_k]
-        for key, _ in selected:
-            self.memories[key].retrieval_count += 1
-        return [key for key, _ in selected]
+        return [key for key, _ in sorted(scored, key=lambda x: (-x[1], x[0]))]
 
     def retrieve(self, query_embedding, candidate_count, top_k, utility=None, weight=0.):
         if not 1 <= top_k <= candidate_count or not np.isfinite(weight) or weight < 0:
