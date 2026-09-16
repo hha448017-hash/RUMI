@@ -87,9 +87,9 @@ RUMI 是一个**记忆效用建模方法**，不是一个新的 benchmark。正�
 - 完成 MemoryBank、独立/层次效用状态、在线 runner、本地 Qwen3-14B Transformers 后端。
 - 测试集当前为 21 个单元测试；每次运行保留 `config.yaml`、`summary.json`、`dataset_manifest.json`、`records.jsonl` 和 `progress.json`。
 
-### Phase 1：合成机制实验（静态基线 pilot 已完成，完整矩阵待补齐）
+### Phase 1：合成机制实验（M1/M2 静态 pilot 已完成，M3 全矩阵进行中）
 
-目的：在已知真实效用 `p_i`、组结构和反馈噪声时，回答 H1–H4 的机制问题。当前已完成默认配置的 4 条件 × 5 seed × 2 方法（40 个单元）的静态 pilot；它验证了资源、日志和基本负对照，但还不是含 M3 和 20+ seeds 的最终矩阵。
+目的：在已知真实效用 `p_i`、组结构和反馈噪声时，回答 H1–H4 的机制问题。默认配置的 4 条件 × 5 seed × 2 方法（40 个单元）静态 pilot 已完成；`Noise-aware Hierarchical` 已实现为已知噪声率下的在线潜变量计数校正，当前正在运行 4 条件 × 20 seed × 3 方法（240 个单元）的扩展矩阵。
 
 - 因子：记忆数、组数、组内相关性、每条记忆曝光次数、反馈预算、对称翻转噪声、非对称噪声、错误归因比例。
 - 每个条件至少 20 个 seed；固定外生随机数并使用配对比较，避免把自适应轨迹中的任务错误地当成独立样本。
@@ -97,7 +97,7 @@ RUMI 是一个**记忆效用建模方法**，不是一个新的 benchmark。正�
 - 指标：效用 MAE/RMSE、Spearman、稀疏记忆 MAE、Top/Bottom recall、NDCG、校准误差/Brier、在线 task success、累计 regret、错误重排率。
 - **门槛：** 如果正确组结构下 M2 不优于 M1，或无组/打乱组下 M2 仍稳定占优，先修正模型、先验匹配或分组假设，不进入大规模 GPU 实验。
 
-静态 pilot 的门槛信号符合预期：`structured_clean` 中 M2 相对 M1 的 MAE 差约为 -0.084；`unstructured_clean` 中差约为 +0.041；`shuffled_groups_clean` 中差约为 +0.005。它支持继续做机制验证，但由于只有 5 个 seed、M3 尚未实现，暂不作论文结论。
+静态 pilot 的门槛信号符合预期：`structured_clean` 中 M2 相对 M1 的 MAE 差约为 -0.084；`unstructured_clean` 中差约为 +0.041；`shuffled_groups_clean` 中差约为 +0.005。它支持继续做机制验证，但由于只有 5 个 seed，暂不作论文结论。
 
 ### Phase 2：受控 Agent 环境（机制到任务的桥接）
 
@@ -143,15 +143,16 @@ RUMI 是一个**记忆效用建模方法**，不是一个新的 benchmark。正�
   - `/root/autodl-tmp/RUMI/runs/longmemeval-qwen-full-500`
 - GPU 实验进度机制已写入 runner（远程 commit `6c28347`）：逐条追加 `records.jsonl`，原子更新 `progress.json`，启动时打印可复制的监控指令。
 - Phase 1 静态 pilot 已完成：`/root/autodl-tmp/RUMI/runs/phase1-static-20260916`，40/40 单元，约 18 秒，CPU-only。
+- M3 及 20-seed 配置已实现（远程 commit `fd911cc`）；扩展运行目录为 `/root/autodl-tmp/RUMI/runs/phase1-static-m3-20260916`。
 
 ### 当前诊断结果的正确解读
 
-Qwen 500 条结果中，M0/M1/M2 的 QA accuracy 分别约为 0.074/0.078/0.066；证据 recall@5 约为 0.0507/0.0634/0.0453。这组数字只能说明当前原型和数据通路可运行，不能证明 RUMI 优于 M0：尚未实现 M3、BM25/dense 对照、官方 judge。
+Qwen 500 条结果中，M0/M1/M2 的 QA accuracy 分别约为 0.074/0.078/0.066；证据 recall@5 约为 0.0507/0.0634/0.0453。这组数字只能说明当前原型和数据通路可运行，不能证明 RUMI 优于 M0：LongMemEval 正式实验仍缺 M3、BM25/dense 对照和官方 judge。
 
 ## 8. 明确的下一步执行顺序
 
 1. 固化本文件和当前代码/配置，先跑全量测试。
-2. 实现 M3 noise-aware likelihood，并补先验匹配、噪声率已知/估计两种版本。
+2. 完成 M3 已知噪声率版本的扩展运行与审计，再补先验匹配和噪声率估计版本。
 3. 扩展 Phase 1 到 20+ seeds、先验匹配和 M3，生成最终按 seed 的统计表；根据门槛决定是否修正模型。
 4. 实现官方/可复现的 BM25、dense encoder 和 LongMemEval QA evaluator。
 5. 在机制门槛通过后，重跑 LongMemEval-S retrieval-only，再跑 Qwen reader；之后才做 LoCoMo/MemoryAgentBench 泛化。
