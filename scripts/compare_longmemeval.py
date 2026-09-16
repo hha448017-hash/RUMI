@@ -19,7 +19,9 @@ def main():
     result = compare_runs(args.baseline, args.candidate, args.output, cutoffs, args.seed)
     for method, value in result["methods"].items():
         r5 = value["metrics"]["evidence_recall_at_5"]
-        print(f"{method}: paired={value['n']} R@5 candidate-baseline={r5['mean']} CI95={r5['ci95']}")
+        qa = value["metrics"]["answer_accuracy"]
+        print(f"{method}: paired={value['n']} R@5 candidate-baseline={r5['mean']} CI95={r5['ci95']} "
+              f"QA candidate-baseline={qa['mean']} CI95={qa['ci95']}")
     print(json.dumps({"paired_records": result["paired_records"], "output": args.output}, ensure_ascii=False))
 
 
