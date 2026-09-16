@@ -126,7 +126,9 @@ Phase 2 结果：`structured_clean` 的 task success 为 M0/M1/M2/M3/M4 = 0.6357
 - 已加入在线、确定性的 BM25 session 检索基线（`configs/longmemeval-bm25.yaml`），并让 runner 为每个问题保存完整 candidate/ranking trace；BM25 与 Hash-TFIDF 共用相同 candidate 数、Top-K、历史顺序和效用重排逻辑。
 - 已加入流式 `records.jsonl` evaluator：按方法和 question type 汇总 R@1/5/10/20、evidence hit rate、可用时的 answer accuracy、反馈次数，并对旧版只有 selected top-k 的记录标记可评估深度，避免把 R@10/R@20 误报为 0。
 - 已在既有 500 问题 retrieval-only 运行上验证 evaluator：`/root/autodl-tmp/RUMI/runs/longmemeval-retrieval-500-v3/evaluation.json`；该旧运行没有完整 ranking trace，因此 R@10/R@20 保留为不可用，而不是补算。
-- 当前 2GB CPU 容器没有启动 BM25 全量重跑，也没有加载 Qwen；正式 Phase 3 需要切换到标准 GPU/更高内存状态后，先跑 Hash-TFIDF 与 BM25 retrieval-only，再固定配置加入 dense encoder 和 Qwen reader。
+- Hash-TFIDF 与 BM25 的正式 retrieval-only 全量对照已完成：两个运行各为 500/500 问题、1500/1500 条方法记录。Hash-TFIDF 的总体 R@1/5/10/20 为 0.0323/0.0507/0.0657/0.0801，BM25 为 0.2433/0.4702/0.5425/0.6308；配对比较中 BM25−Hash 的 R@5 差为 +0.4194（95% paired bootstrap CI [0.3806, 0.4567]），R@20 差为 +0.5507（CI [0.5142, 0.5887]）。这证明的是 lexical retrieval 差异，不是 RUMI 效用模型或最终 QA 的收益。
+- 配对比较产物为 `/root/autodl-tmp/RUMI/runs/phase3-hash-vs-bm25-20260916/comparison.json`。由于 retrieval-only 没有反馈，M0/M1/M2 三种方法的轨迹一致，符合对照设计。
+- 已切换到标准 GPU/49GB 显存环境；Qwen3-14B 5 题预检已完成（15/15 条记录，约 91 秒）。正式 Hash-TFIDF + Qwen 全量运行已在 screen 后台启动，BM25 + Qwen 全量运行已排队为前一运行成功后自动启动；两者均会保留 progress/records/terminal log。
 
 ### Phase 4：跨 benchmark 泛化
 
@@ -160,6 +162,8 @@ Phase 2 结果：`structured_clean` 的 task success 为 M0/M1/M2/M3/M4 = 0.6357
 - M4 `EstimatedNoiseHierarchicalUtility`、先验匹配和非对称噪声配置已实现（远程 commit `dfd282b`）；审计运行目录为 `/root/autodl-tmp/RUMI/runs/phase1-noise-audit-20260916`，480/480 单元已完成，约 310 秒，CPU-only。
 - 已知率 M3 与未知率 M4 的限制和估计偏差均已写入 summary/计划。
 - 当前测试集为 27 个单元测试；BM25 与流式 LongMemEval evaluator 已通过测试。
+- 当前测试集为 28 个单元测试；配对比较脚本已通过测试。
+- Phase 3 retrieval-only Hash-TFIDF/BM25 全量对照和 paired bootstrap 比较已完成；Qwen reader 全量对照正在后台顺序执行。
 - Phase 2 受控多记忆运行已完成：`/root/autodl-tmp/RUMI/runs/phase2-controlled-20260916`，600/600 单元，约 754 秒，CPU-only。
 
 ### 当前诊断结果的正确解读
@@ -171,8 +175,8 @@ Qwen 500 条结果中，M0/M1/M2 的 QA accuracy 分别约为 0.074/0.078/0.066�
 1. 固化本文件和当前代码/配置，先跑全量测试（当前 27/27 通过）。
 2. 已完成当前 M3/M4 审计；M4 的未知噪声率版本必须保留“有信息先验/不可识别”的限制。
 3. Phase 2 已完成；结果表明需要单独研究多记忆 credit assignment，不能把效用恢复指标直接等同于任务收益。
-4. 在标准 GPU/更高内存状态下，运行 Hash-TFIDF 与 BM25 的 LongMemEval-S retrieval-only 全量对照，并用 `scripts/evaluate_longmemeval.py` 生成分层指标。
-5. 冻结检索配置后加入本地 dense encoder 和 Qwen reader，随后再做 LoCoMo/MemoryAgentBench 泛化。
+4. 已完成 Hash-TFIDF/BM25 retrieval-only 对照；当前等待两个 Qwen reader 全量运行完成，并用 evaluator + paired comparison 生成 QA/证据联合结果。
+5. Qwen 结果完成后冻结 reader/检索协议，再加入本地 dense encoder；之后才做 LoCoMo/MemoryAgentBench 泛化。
 
 除非用户改变研究问题，这个顺序不再以“先把更多 GPU 跑完”为目标；每一阶段都有可检查的产物和进入下一阶段的条件。
 
