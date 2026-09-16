@@ -137,6 +137,20 @@ class NoiseAwareHierarchicalUtility(HierarchicalUtility):
         self.false_negative = float(false_negative)
         super().__init__(groups, concentration, grid_size)
 
+    def noise_rates(self):
+        """Return the rates used by the current observation model."""
+        return self.false_positive, self.false_negative
+
+    def _latent_probability(self, p, observed_feedback):
+        """P(latent success=1 | observed label, current p, known rates)."""
+        if observed_feedback == 1:
+            numerator = p * (1.-self.false_negative)
+            denominator = numerator + (1.-p) * self.false_positive
+        else:
+            numerator = p * self.false_negative
+            denominator = numerator + (1.-p) * (1.-self.false_positive)
+        return numerator / denominator if denominator else p
+
     def update(self, memory_id, observed_feedback):
         if memory_id not in self.groups:
             raise KeyError(memory_id)
@@ -145,16 +159,72 @@ class NoiseAwareHierarchicalUtility(HierarchicalUtility):
 
         # P(z=1 | y, p) under false-positive/false-negative observation noise.
         p = min(max(self.score(memory_id), 1e-8), 1.-1e-8)
-        if observed_feedback == 1:
-            numerator = p * (1.-self.false_negative)
-            denominator = numerator + (1.-p) * self.false_positive
-        else:
-            numerator = p * self.false_negative
-            denominator = numerator + (1.-p) * (1.-self.false_positive)
-        latent_success_probability = numerator / denominator if denominator else p
+        latent_success_probability = self._latent_probability(p, observed_feedback)
 
         # Counts are intentionally fractional: they are expected latent
         # counts, while the denominator remains one observation per update.
+        self.counts[memory_id][0] += latent_success_probability
+        self.counts[memory_id][1] += 1.
+        self.cache.pop(self.groups[memory_id], None)
+
+
+class EstimatedNoiseHierarchicalUtility(NoiseAwareHierarchicalUtility):
+    """Noise-aware hierarchy that estimates FP/FN rates online.
+
+    The rates are not identifiable from a single binary feedback stream
+    without assumptions.  This implementation therefore uses an explicit
+    informative Beta prior for both rates and an online EM update.  The prior
+    and the resulting rates are recorded as part of the experiment; this is
+    an uncertainty/misspecification stress test, not an oracle-free claim of
+    exact noise identification.
+    """
+
+    def __init__(self, groups, concentration=12., grid_size=81,
+                 prior_alpha=1., prior_beta=9., max_rate_sum=.9):
+        if (not math.isfinite(prior_alpha) or not math.isfinite(prior_beta)
+                or prior_alpha <= 0 or prior_beta <= 0):
+            raise ValueError("Positive finite noise-rate prior required")
+        if not math.isfinite(max_rate_sum) or not 0 < max_rate_sum < 1:
+            raise ValueError("max_rate_sum must lie in (0,1)")
+        self.noise_prior_alpha = float(prior_alpha)
+        self.noise_prior_beta = float(prior_beta)
+        self.max_rate_sum = float(max_rate_sum)
+        self.fp_alpha = self.fp_beta = None
+        self.fn_alpha = self.fn_beta = None
+        super().__init__(groups, concentration, grid_size, 0., 0.)
+        self.fp_alpha = self.fn_alpha = self.noise_prior_alpha
+        self.fp_beta = self.fn_beta = self.noise_prior_beta
+        self._refresh_noise_rates()
+
+    def _refresh_noise_rates(self):
+        fp = self.fp_alpha / (self.fp_alpha + self.fp_beta)
+        fn = self.fn_alpha / (self.fn_alpha + self.fn_beta)
+        total = fp + fn
+        if total >= self.max_rate_sum:
+            scale = self.max_rate_sum / total
+            fp, fn = fp * scale, fn * scale
+        self.false_positive = float(fp)
+        self.false_negative = float(fn)
+
+    def update(self, memory_id, observed_feedback):
+        if memory_id not in self.groups:
+            raise KeyError(memory_id)
+        if observed_feedback not in (0, 1):
+            raise ValueError("Feedback must be binary; missing feedback must be skipped")
+
+        p = min(max(self.score(memory_id), 1e-8), 1.-1e-8)
+        latent_success_probability = self._latent_probability(p, observed_feedback)
+        latent_failure_probability = 1. - latent_success_probability
+
+        # Expected confusion-matrix counts under the current latent posterior.
+        if observed_feedback == 1:
+            self.fp_alpha += latent_failure_probability
+            self.fn_beta += latent_success_probability
+        else:
+            self.fp_beta += latent_failure_probability
+            self.fn_alpha += latent_success_probability
+        self._refresh_noise_rates()
+
         self.counts[memory_id][0] += latent_success_probability
         self.counts[memory_id][1] += 1.
         self.cache.pop(self.groups[memory_id], None)

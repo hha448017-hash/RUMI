@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 from rumi.utility import (IndependentUtility, HierarchicalUtility,
+                          EstimatedNoiseHierarchicalUtility,
                           NoiseAwareHierarchicalUtility)
 
 
@@ -77,3 +78,13 @@ def test_noise_aware_clean_feedback_is_binary():
     m.update("a", 1)
     m.update("a", 0)
     assert m.counts["a"] == pytest.approx([1., 2.])
+
+
+def test_estimated_noise_rates_are_bounded():
+    m = EstimatedNoiseHierarchicalUtility({"a": "g"}, prior_alpha=1., prior_beta=9.)
+    for label in [1, 0, 1, 1, 0, 0]:
+        m.update("a", label)
+        fp, fn = m.noise_rates()
+        assert 0 <= fp < 1
+        assert 0 <= fn < 1
+        assert fp + fn < 1

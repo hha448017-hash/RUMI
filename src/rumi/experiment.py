@@ -14,6 +14,7 @@ from .memory import Memory, MemoryBank
 from .metrics import recovery, paired_bootstrap
 from .synthetic import generate, feedback
 from .utility import (IndependentUtility, HierarchicalUtility,
+                       EstimatedNoiseHierarchicalUtility,
                        NoiseAwareHierarchicalUtility)
 
 
@@ -38,6 +39,11 @@ def make_models(world, c, condition=None):
         models["noise_aware_hierarchical"] = NoiseAwareHierarchicalUtility(
             groups, c["group_concentration"], c["grid_size"],
             condition["false_positive"], condition["false_negative"])
+    if c.get("include_noise_estimated", False):
+        models["estimated_noise_hierarchical"] = EstimatedNoiseHierarchicalUtility(
+            groups, c["group_concentration"], c["grid_size"],
+            c.get("noise_prior_alpha", 1.), c.get("noise_prior_beta", 9.),
+            c.get("noise_max_rate_sum", .9))
     return models
 
 
@@ -68,7 +74,9 @@ def run(c, output, mode="static", model_config=None):
     aggregate = []
     per_memory = []
     progress_path = output / "progress.json"
-    method_count = (3 if c.get("include_noise_aware", False) else 2) + (1 if mode == "online" else 0)
+    method_count = (2 + int(c.get("include_noise_aware", False))
+                    + int(c.get("include_noise_estimated", False))
+                    + (1 if mode == "online" else 0))
     total_units = len(c["conditions"]) * len(c["seeds"]) * method_count
     completed_units = 0
     started = datetime.now(timezone.utc)
@@ -92,7 +100,8 @@ def run(c, output, mode="static", model_config=None):
     print(f"PROGRESS_FILE: {progress_path.resolve()}", flush=True)
     print(f"MONITOR_COMMAND: watch -n 10 'cat {progress_path.resolve()}'", flush=True)
     fields = ["condition", "seed", "method", "timestep", "memory_id", "latent_success", "observed_feedback",
-              "feedback_available", "estimate_before", "estimate_after", "feedback_count", "reranked", "query_id"]
+              "feedback_available", "estimate_before", "estimate_after", "feedback_count", "reranked", "query_id",
+              "estimated_false_positive", "estimated_false_negative"]
     try:
         with (output/"records.csv").open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=fields)
@@ -129,12 +138,15 @@ def run(c, output, mode="static", model_config=None):
                             if model and available:
                                 model.update(key, observed)
                             after = model.estimate(key) if model else None
+                            rates = model.noise_rates() if model and hasattr(model, "noise_rates") else (None, None)
                             writer.writerow(dict(condition=condition["name"], seed=seed, method=method, timestep=t,
                                                  memory_id=key, latent_success=latent, observed_feedback=observed if available else "",
                                                  feedback_available=int(available), estimate_before=before,
                                                  estimate_after=after.mean if after else .5,
                                                  feedback_count=after.feedback_count if after else "",
-                                                 reranked=reranked, query_id=int(query_id)))
+                                                 reranked=reranked, query_id=int(query_id),
+                                                 estimated_false_positive=rates[0],
+                                                 estimated_false_negative=rates[1]))
                             successes.append(latent)
                             changes.append(reranked)
                         estimates = [model.estimate(str(i)) if model else None for i in range(c["n_memories"])]
@@ -159,6 +171,9 @@ def run(c, output, mode="static", model_config=None):
         if c.get("include_noise_aware", False):
             pairs += [("noise_aware_hierarchical", "independent"),
                       ("noise_aware_hierarchical", "hierarchical")]
+        if c.get("include_noise_estimated", False):
+            pairs += [("estimated_noise_hierarchical", "independent"),
+                      ("estimated_noise_hierarchical", "hierarchical")]
         if mode == "online":
             pairs += [("independent", "similarity"), ("hierarchical", "similarity")]
         for condition in c["conditions"]:
@@ -177,6 +192,8 @@ def run(c, output, mode="static", model_config=None):
             limitations.append("Noise-aware estimator uses known rates and online fractional latent counts (an explicit approximation, not an exact noisy Beta-binomial posterior).")
         else:
             limitations.append("Noise condition tests naive estimators only; noise correction is not included in this run.")
+        if c.get("include_noise_estimated", False):
+            limitations.append("Estimated-noise rates use informative Beta priors and online EM; binary feedback alone cannot identify noise without assumptions.")
         if len(c["seeds"]) < 20:
             limitations.append("Fewer than 20 seeds: bootstrap intervals are exploratory.")
         summary = {"mode": mode, "per_seed": aggregate, "paired_comparisons": comparisons,
