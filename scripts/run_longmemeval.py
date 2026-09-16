@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import random
 import sys
+import time
 
 import numpy as np
 import yaml
@@ -16,7 +17,10 @@ from rumi.qwen import QwenClient, TransformersQwenClient
 
 
 def write_json(path, value):
-    Path(path).write_text(json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    path = Path(path)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+    temporary.replace(path)
 
 
 def main():
@@ -38,11 +42,25 @@ def main():
         raise ValueError("Require 1 <= top_k <= candidate_count")
     if config["feedback_mode"] == "answer_match" and config["answer_mode"] != "qwen":
         raise ValueError("answer_match feedback requires qwen answers")
+    progress_every = int(config.get("progress_every", 1))
+    if progress_every < 1:
+        raise ValueError("progress_every must be a positive integer")
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=False)
     dataset = LongMemEvalDataset.load(config["data_path"], config.get("limit"))
     encoder = HashTfidfEncoder(config["embedding_features"])
     methods = new_methods(config["n_groups"])
+    ordered_examples = dataset.chronological()
+    records_path = out / "records.jsonl"
+    progress_path = out / "progress.json"
+    run_started = time.time()
+    total_questions = len(ordered_examples)
+    total_records = total_questions * len(methods)
+    write_json(progress_path, {"status": "initializing", "completed_questions": 0,
+                               "total_questions": total_questions, "completed_records": 0,
+                               "total_records": total_records, "elapsed_seconds": 0.0})
+    print(f"PROGRESS_FILE: {progress_path.resolve()}", flush=True)
+    print(f"MONITOR_COMMAND: watch -n 10 'cat {progress_path.resolve()}'", flush=True)
     client = None
     if config["answer_mode"] == "qwen":
         qwen_config = {"base_url": config.get("qwen_base_url", "http://127.0.0.1:8000/v1"),
@@ -58,7 +76,8 @@ def main():
     random.seed(config["seed"])
     rng = np.random.default_rng(config["seed"])
     records = []
-    for index, example in enumerate(dataset.chronological()):
+    records_handle = records_path.open("w", encoding="utf-8")
+    for index, example in enumerate(ordered_examples):
         for method in methods.values():
             add_sessions(method, example.sessions, encoder)
         query = encoder.encode([example.question])[0]
@@ -92,18 +111,30 @@ def main():
                         for key in selected:
                             method.utility.update(key, observed)
             after = {key: method.utility.score(key) for key in selected} if method.utility else {}
-            records.append({"index": index, "question_id": example.question_id, "question_type": example.question_type,
-                            "question_date": example.question_date, "method": method.name,
-                            "memory_bank_size": len(method.bank.memories), "candidate_count": len(candidates),
-                            "selected_ids": selected, "evidence_session_ids": sorted(example.answer_session_ids),
-                            "evidence_hit_count": evidence_hit, "evidence_recall_at_k": evidence_hit / max(1, len(example.answer_session_ids)),
-                            "reranked": int(method.name != "similarity" and selected != [key for key, _ in candidates[:len(selected)]]),
-                            "utility_before": before, "utility_after": after,
-                            "feedback_available": int(observed is not None), "observed_feedback": observed,
-                            "answer_correct": correct, "response": response})
-    with (out / "records.jsonl").open("w", encoding="utf-8") as handle:
-        for row in records:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            row = {"index": index, "question_id": example.question_id, "question_type": example.question_type,
+                   "question_date": example.question_date, "method": method.name,
+                   "memory_bank_size": len(method.bank.memories), "candidate_count": len(candidates),
+                   "selected_ids": selected, "evidence_session_ids": sorted(example.answer_session_ids),
+                   "evidence_hit_count": evidence_hit, "evidence_recall_at_k": evidence_hit / max(1, len(example.answer_session_ids)),
+                   "reranked": int(method.name != "similarity" and selected != [key for key, _ in candidates[:len(selected)]]),
+                   "utility_before": before, "utility_after": after,
+                   "feedback_available": int(observed is not None), "observed_feedback": observed,
+                   "answer_correct": correct, "response": response}
+            records.append(row)
+            records_handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            records_handle.flush()
+            completed_records = len(records)
+            completed_questions = completed_records // len(methods)
+            write_json(progress_path, {"status": "running", "completed_questions": completed_questions,
+                                       "total_questions": total_questions, "completed_records": completed_records,
+                                       "total_records": total_records, "current_question": index + 1,
+                                       "current_question_id": example.question_id, "current_method": method.name,
+                                       "elapsed_seconds": round(time.time() - run_started, 3)})
+            if completed_records % len(methods) == 0 and completed_questions % progress_every == 0:
+                print(f"PROGRESS questions={completed_questions}/{total_questions} "
+                      f"records={completed_records}/{total_records} "
+                      f"elapsed={time.time() - run_started:.1f}s", flush=True)
+    records_handle.close()
     summary = {"dataset": dataset.manifest(), "config": config, "questions": len(dataset.examples),
                "methods": {}, "limitations": [
                    "Evidence labels are evaluation-only and never enter utility updates.",
@@ -122,6 +153,9 @@ def main():
     (out / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     write_json(out / "summary.json", summary)
     write_json(out / "dataset_manifest.json", dataset.manifest())
+    write_json(progress_path, {"status": "completed", "completed_questions": total_questions,
+                               "total_questions": total_questions, "completed_records": len(records),
+                               "total_records": total_records, "elapsed_seconds": round(time.time() - run_started, 3)})
     print(json.dumps(summary["methods"], indent=2), flush=True)
 
 

@@ -1,6 +1,7 @@
 data_path: /root/autodl-tmp/Datasets/LongMemEval/longmemeval_s_cleaned.json
 seed: 42
 limit: null
+progress_every: 1
 granularity: session
 embedding_features: 512
 n_groups: 8
