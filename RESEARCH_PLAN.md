@@ -132,6 +132,7 @@ Phase 2 结果：`structured_clean` 的 task success 为 M0/M1/M2/M3/M4 = 0.6357
 - Qwen 运行的评估产物分别为 `/root/autodl-tmp/RUMI/runs/phase3-qwen-hash-full-20260916/evaluation.json` 和 `/root/autodl-tmp/RUMI/runs/phase3-qwen-bm25-full-20260916/evaluation.json`；跨检索器 paired 结果为 `/root/autodl-tmp/RUMI/runs/phase3-qwen-hash-vs-bm25-20260916/comparison.json`。
 - 在 substring-match 诊断指标下，BM25 相比 Hash 的 QA accuracy 为：M0 0.202−0.074=+0.128，M1 0.206−0.078=+0.128，M2 0.202−0.066=+0.136；对应 paired 95% CI 分别为 [0.094, 0.164]、[0.094, 0.162]、[0.102, 0.172]。这仍不是官方 judge 结论。
 - 同一检索器内的效用方法比较已完成：Hash 下 M1−M0 的 R@5 +0.0127（CI [0.0050, 0.0217]），QA +0.004（CI [-0.006, 0.016]）；M2−M0 的 R@5 -0.0054（CI [-0.0148, 0.0030]），QA -0.008（CI [-0.0201, 0.0040]）。BM25 下 M1−M0 的 R@5 +0.002（CI [0, 0.005]），QA +0.004（CI [-0.004, 0.012]）；M2−M0 的 R@5 +0.001（CI [0, 0.003]），QA 0（CI [0, 0]）。目前不能宣称 RUMI 效用重排在真实 benchmark 上带来稳定提升。
+- 已准备本地 BERT-base-uncased mean-pooling dense baseline：模型来自 `/root/autodl-pub/BERT-Pretrain-Model/bert-base-uncased.zip`，解压到 `/root/autodl-tmp/RUMI/models/bert-base-uncased`；CPU smoke 已验证输出为 768 维单位向量。它是通用 BERT dense 对照，不是 instruction-tuned sentence embedding，结果需单独标注。
 
 ### Phase 4：跨 benchmark 泛化
 
@@ -166,6 +167,7 @@ Phase 2 结果：`structured_clean` 的 task success 为 M0/M1/M2/M3/M4 = 0.6357
 - 已知率 M3 与未知率 M4 的限制和估计偏差均已写入 summary/计划。
 - 当前测试集为 29 个单元测试；BM25、流式 evaluator、跨运行及运行内 paired comparison 均已通过测试。
 - Phase 3 retrieval-only 与 Qwen reader 的 Hash-TFIDF/BM25 全量对照和 paired bootstrap 比较均已完成。
+- dense runner/config 已实现并通过代码级测试；由于当前已切换无卡模式，尚未启动全量 dense retrieval/Qwen 运行。
 - Phase 2 受控多记忆运行已完成：`/root/autodl-tmp/RUMI/runs/phase2-controlled-20260916`，600/600 单元，约 754 秒，CPU-only。
 
 ### 当前诊断结果的正确解读
@@ -178,7 +180,7 @@ Hash-TFIDF + Qwen 的 M0/M1/M2 QA accuracy 为 0.074/0.078/0.066，BM25 + Qwen �
 2. 已完成当前 M3/M4 审计；M4 的未知噪声率版本必须保留“有信息先验/不可识别”的限制。
 3. Phase 2 已完成；结果表明需要单独研究多记忆 credit assignment，不能把效用恢复指标直接等同于任务收益。
 4. 已完成 Hash-TFIDF/BM25 retrieval-only 与 Qwen reader 对照，并保存 evaluator/paired comparison 产物。
-5. 下一步是加入至少一种本地 dense encoder，重跑 retrieval-only 和 Qwen 对照；该步骤通常需要标准 GPU/较高内存。当前无卡模式只够做统计、代码测试和报告整理，不适合加载 Qwen 或 dense encoder。
+5. 下一步是切换标准 GPU 后运行 BERT dense retrieval-only，再运行 BERT+dense+Qwen 对照；当前无卡模式只够做统计、代码测试和报告整理，不适合全量加载 Qwen 或 dense encoder。
 
 除非用户改变研究问题，这个顺序不再以“先把更多 GPU 跑完”为目标；每一阶段都有可检查的产物和进入下一阶段的条件。
 

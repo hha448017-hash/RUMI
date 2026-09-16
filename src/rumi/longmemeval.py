@@ -278,7 +278,7 @@ def new_methods(n_groups=8, concentration=12., grid_size=81):
                                None, set()) for name in ("similarity", "independent", "hierarchical")}
 
 
-def add_sessions(method: OnlineMethod, sessions: Iterable[LongMemSession], encoder: HashTfidfEncoder):
+def add_sessions(method: OnlineMethod, sessions: Iterable[LongMemSession], encoder):
     new_rows = [s for s in sessions if s.session_id not in method.memories_seen]
     if not new_rows:
         return []

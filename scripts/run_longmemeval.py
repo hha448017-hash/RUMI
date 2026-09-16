@@ -13,6 +13,7 @@ import yaml
 
 from rumi.longmemeval import (HashTfidfEncoder, LongMemEvalDataset, add_sessions,
                               BM25Index, answer_match, new_methods)
+from rumi.dense import BertDenseEncoder
 from rumi.qwen import QwenClient, TransformersQwenClient
 
 
@@ -43,15 +44,19 @@ def main():
     if config["feedback_mode"] == "answer_match" and config["answer_mode"] != "qwen":
         raise ValueError("answer_match feedback requires qwen answers")
     retrieval_backend = config.get("retrieval_backend", "hash_tfidf")
-    if retrieval_backend not in ("hash_tfidf", "bm25"):
-        raise ValueError("retrieval_backend must be hash_tfidf or bm25")
+    if retrieval_backend not in ("hash_tfidf", "bm25", "bert_dense"):
+        raise ValueError("retrieval_backend must be hash_tfidf, bm25, or bert_dense")
     progress_every = int(config.get("progress_every", 1))
     if progress_every < 1:
         raise ValueError("progress_every must be a positive integer")
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=False)
     dataset = LongMemEvalDataset.load(config["data_path"], config.get("limit"))
-    encoder = HashTfidfEncoder(config["embedding_features"])
+    if retrieval_backend == "bert_dense":
+        encoder = BertDenseEncoder(config["dense_model_path"], config.get("dense_max_length", 256),
+                                   config.get("dense_batch_size", 8), config.get("dense_device"))
+    else:
+        encoder = HashTfidfEncoder(config["embedding_features"])
     methods = new_methods(config["n_groups"])
     bm25_indexes = ({name: BM25Index(config.get("bm25_k1", 1.2), config.get("bm25_b", .75))
                      for name in methods} if retrieval_backend == "bm25" else {})
@@ -159,8 +164,10 @@ def main():
     ]
     if retrieval_backend == "hash_tfidf":
         limitations.append("Hash-TFIDF is a deterministic lexical baseline, not a learned semantic encoder.")
-    else:
+    elif retrieval_backend == "bm25":
         limitations.append("BM25 is a deterministic lexical baseline; it is not a learned semantic encoder.")
+    else:
+        limitations.append("BERT mean pooling is a local dense baseline; it is not instruction-tuned retrieval.")
     summary = {"dataset": dataset.manifest(), "config": config, "questions": len(dataset.examples),
                "methods": {}, "limitations": limitations}
     for name in methods:
