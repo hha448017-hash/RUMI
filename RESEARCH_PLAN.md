@@ -103,11 +103,13 @@ RUMI 是一个**记忆效用建模方法**，不是一个新的 benchmark。正�
 
 M4 审计的平均 MAE（M1/M2/M3/M4）为：`structured_noisy_symmetric` = 0.2052/0.1342/0.1331/0.1342，`structured_noisy_fn_heavy` = 0.2108/0.1657/0.1352/0.1533，`structured_noisy_fp_heavy` = 0.2083/0.1614/0.1377/0.1483。M3 在两种非对称噪声下相对 M2 的改善分别约为 0.0305 和 0.0238；M4 介于 M2 和已知率 M3 之间。M4 最终估计的 FP/FN 率（真实值 → 估计均值）为：对称噪声 0.15/0.15 → 0.1125/0.1092，FN-heavy 0.05/0.30 → 0.0708/0.1682，FP-heavy 0.30/0.05 → 0.1808/0.0645。它验证了不可识别性问题：没有校准锚点时，二元反馈不能同时精确识别潜在效用和噪声率。
 
-### Phase 2：受控 Agent 环境（机制到任务的桥接，正式运行中）
+### Phase 2：受控 Agent 环境（机制到任务的桥接，已完成）
 
-建立一个可复现的长期任务环境：每条记忆对任务成功有已知贡献，任务只返回稀疏/可能错误的结果反馈；控制多记忆同时被选中的归因问题。当前正式配置为 6 条件 × 20 seed × 5 方法、Top-K=3；每个任务只返回一个整体反馈，比较固定相似度、在线效用重排、已知噪声率重排和估计噪声率重排。
+建立一个可复现的长期任务环境：每条记忆对任务成功有已知贡献，任务只返回稀疏/可能错误的结果反馈；控制多记忆同时被选中的归因问题。正式配置为 6 条件 × 20 seed × 5 方法、Top-K=3；每个任务只返回一个整体反馈，比较固定相似度、在线效用重排、已知噪声率重排和估计噪声率重排。
 
 主要指标是任务成功率、累计 regret、记忆饥饿/过度曝光、效用恢复、冷启动与高频记忆的公平性。此阶段仍不把真实 benchmark 的答案标签带入更新。
+
+Phase 2 结果：`structured_clean` 的 task success 为 M0/M1/M2/M3/M4 = 0.6357/0.6339/0.6404/0.6404/0.6435，expected regret = 0.0201/0.0214/0.0160/0.0160/0.0121；`unstructured_clean` 的 expected regret = 0.0310/0.0314/0.0297/0.0297/0.0298；`structured_noisy_fn_heavy` 的 expected regret = 0.0201/0.0202/0.0146/0.0158/0.0153。层次/噪声感知方法通常只带来约 0.004–0.008 的任务成功率差异，说明多记忆粗粒度反馈仍是主要瓶颈。该结果支持继续做 credit-assignment 消融，但不支持宣称 RUMI 已显著提升真实任务能力。
 
 ### Phase 3：LongMemEval-S cleaned 外部实验
 
@@ -150,7 +152,7 @@ M4 审计的平均 MAE（M1/M2/M3/M4）为：`structured_noisy_symmetric` = 0.20
 - M3 及 20-seed 配置已实现（远程 commit `fd911cc`）；扩展运行目录为 `/root/autodl-tmp/RUMI/runs/phase1-static-m3-20260916`，240/240 单元已完成，约 136 秒，CPU-only。
 - M4 `EstimatedNoiseHierarchicalUtility`、先验匹配和非对称噪声配置已实现（远程 commit `dfd282b`）；审计运行目录为 `/root/autodl-tmp/RUMI/runs/phase1-noise-audit-20260916`，480/480 单元已完成，约 310 秒，CPU-only。
 - 当前测试集为 25 个单元测试；已知率 M3 与未知率 M4 的限制和估计偏差均已写入 summary/计划。
-- Phase 2 受控多记忆运行已启动：`/root/autodl-tmp/RUMI/runs/phase2-controlled-20260916`，启动时进度为 8/600，CPU-only。
+- Phase 2 受控多记忆运行已完成：`/root/autodl-tmp/RUMI/runs/phase2-controlled-20260916`，600/600 单元，约 754 秒，CPU-only。
 
 ### 当前诊断结果的正确解读
 
@@ -160,7 +162,7 @@ Qwen 500 条结果中，M0/M1/M2 的 QA accuracy 分别约为 0.074/0.078/0.066�
 
 1. 固化本文件和当前代码/配置，先跑全量测试。
 2. 已完成当前 M3/M4 审计；M4 的未知噪声率版本必须保留“有信息先验/不可识别”的限制。
-3. 当前正在运行 Phase 2 受控 Agent 实验；完成后用可控任务成功真值和多记忆归因检验效用重排是否真正提高任务成功与 regret。
+3. Phase 2 已完成；结果表明需要单独研究多记忆 credit assignment，不能把效用恢复指标直接等同于任务收益。
 4. 实现官方/可复现的 BM25、dense encoder 和 LongMemEval QA evaluator。
 5. 在机制与受控 Agent 门槛通过后，重跑 LongMemEval-S retrieval-only，再跑 Qwen reader；之后才做 LoCoMo/MemoryAgentBench 泛化。
 
