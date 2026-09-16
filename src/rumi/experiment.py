@@ -58,6 +58,29 @@ def run(c, output, mode="static", model_config=None):
     json_write(output/"environment.json", environment)
     aggregate = []
     per_memory = []
+    progress_path = output / "progress.json"
+    total_units = len(c["conditions"]) * len(c["seeds"]) * (3 if mode == "online" else 2)
+    completed_units = 0
+    started = datetime.now(timezone.utc)
+    current = {"condition": None, "seed": None, "method": None}
+
+    def update_progress(status, error=None):
+        payload = {
+            "status": status,
+            "completed_units": completed_units,
+            "total_units": total_units,
+            "current_condition": current["condition"],
+            "current_seed": current["seed"],
+            "current_method": current["method"],
+            "elapsed_seconds": round((datetime.now(timezone.utc) - started).total_seconds(), 3),
+        }
+        if error:
+            payload["error"] = error
+        json_write(progress_path, payload)
+
+    update_progress("initializing")
+    print(f"PROGRESS_FILE: {progress_path.resolve()}", flush=True)
+    print(f"MONITOR_COMMAND: watch -n 10 'cat {progress_path.resolve()}'", flush=True)
     fields = ["condition", "seed", "method", "timestep", "memory_id", "latent_success", "observed_feedback",
               "feedback_available", "estimate_before", "estimate_after", "feedback_count", "reranked", "query_id"]
     try:
@@ -79,6 +102,8 @@ def run(c, output, mode="static", model_config=None):
                         for i, g in enumerate(world.groups):
                             bank.add(Memory(str(i), f"Synthetic memory {i}", world.embeddings[i].tolist(), str(g)))
                         successes, changes = [], []
+                        current.update(condition=condition["name"], seed=seed, method=method)
+                        update_progress("running")
                         for t, query_id in enumerate(schedule):
                             if mode == "online":
                                 q = world.embeddings[query_id]
@@ -115,6 +140,10 @@ def run(c, output, mode="static", model_config=None):
                                                    estimate=scores[i], variance=e.variance if e else None,
                                                    feedback_count=counts[i], retrieval_count=bank.memories[str(i)].retrieval_count))
                         logger.info("condition=%s seed=%s method=%s metrics=%s", condition["name"], seed, method, result)
+                        completed_units += 1
+                        update_progress("running")
+                        print(f"PROGRESS units={completed_units}/{total_units} condition={condition['name']} "
+                              f"seed={seed} method={method}", flush=True)
         comparisons = []
         pairs = [("hierarchical", "independent")]
         if mode == "online":
@@ -137,8 +166,11 @@ def run(c, output, mode="static", model_config=None):
         json_write(output/"summary.json", summary)
         json_write(output/"memory_estimates.json", per_memory)
         logger.info("Completed successfully")
+        current.update(condition=None, seed=None, method=None)
+        update_progress("completed")
         return summary
-    except Exception:
+    except Exception as exc:
+        update_progress("failed", f"{type(exc).__name__}: {exc}")
         logger.exception("Run failed")
         raise
     finally:
