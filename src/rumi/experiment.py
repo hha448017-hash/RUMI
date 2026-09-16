@@ -13,7 +13,8 @@ from .config import validate_experiment
 from .memory import Memory, MemoryBank
 from .metrics import recovery, paired_bootstrap
 from .synthetic import generate, feedback
-from .utility import IndependentUtility, HierarchicalUtility
+from .utility import (IndependentUtility, HierarchicalUtility,
+                       NoiseAwareHierarchicalUtility)
 
 
 def json_write(path, data):
@@ -27,10 +28,17 @@ def git_info():
     return {"commit": command("rev-parse", "HEAD"), "status": command("status", "--porcelain")}
 
 
-def make_models(world, c):
+def make_models(world, c, condition=None):
     groups = {str(i): str(g) for i, g in enumerate(world.groups)}
-    return {"independent": IndependentUtility(groups, c["prior_alpha"], c["prior_beta"]),
-            "hierarchical": HierarchicalUtility(groups, c["group_concentration"], c["grid_size"])}
+    models = {"independent": IndependentUtility(groups, c["prior_alpha"], c["prior_beta"]),
+              "hierarchical": HierarchicalUtility(groups, c["group_concentration"], c["grid_size"])}
+    if c.get("include_noise_aware", False):
+        if condition is None:
+            raise ValueError("A condition is required for the noise-aware estimator")
+        models["noise_aware_hierarchical"] = NoiseAwareHierarchicalUtility(
+            groups, c["group_concentration"], c["grid_size"],
+            condition["false_positive"], condition["false_negative"])
+    return models
 
 
 def run(c, output, mode="static", model_config=None):
@@ -54,12 +62,14 @@ def run(c, output, mode="static", model_config=None):
                    "git": git_info(), "source_sha256": source_hashes,
                    "dataset_split": "synthetic/generated; no external benchmark or held-out tuning",
                    "model_checkpoint": "not used: synthetic experiment", "task_order": "records.csv timestep",
-                   "noise_aware_estimator": "deferred to phase two"}
+                   "noise_aware_estimator": "known rates with online latent-count correction"
+                   if c.get("include_noise_aware", False) else "not included"}
     json_write(output/"environment.json", environment)
     aggregate = []
     per_memory = []
     progress_path = output / "progress.json"
-    total_units = len(c["conditions"]) * len(c["seeds"]) * (3 if mode == "online" else 2)
+    method_count = (3 if c.get("include_noise_aware", False) else 2) + (1 if mode == "online" else 0)
+    total_units = len(c["conditions"]) * len(c["seeds"]) * method_count
     completed_units = 0
     started = datetime.now(timezone.utc)
     current = {"condition": None, "seed": None, "method": None}
@@ -90,7 +100,7 @@ def run(c, output, mode="static", model_config=None):
             for condition in c["conditions"]:
                 for seed in c["seeds"]:
                     world = generate(c, condition, seed)
-                    models = make_models(world, c)
+                    models = make_models(world, c, condition)
                     methods = {"similarity": None, **models} if mode == "online" else models
                     # Replay identical exogenous randomness for paired methods. No
                     # estimator sees latent_success, true utility, or noise rates.
@@ -146,6 +156,9 @@ def run(c, output, mode="static", model_config=None):
                               f"seed={seed} method={method}", flush=True)
         comparisons = []
         pairs = [("hierarchical", "independent")]
+        if c.get("include_noise_aware", False):
+            pairs += [("noise_aware_hierarchical", "independent"),
+                      ("noise_aware_hierarchical", "hierarchical")]
         if mode == "online":
             pairs += [("independent", "similarity"), ("hierarchical", "similarity")]
         for condition in c["conditions"]:
@@ -157,12 +170,17 @@ def run(c, output, mode="static", model_config=None):
                     if differences:
                         comparisons.append(dict(condition=condition["name"], comparison=f"{left} minus {right}", metric=metric,
                                                 **paired_bootstrap(differences, c["bootstrap_samples"])))
+        limitations = ["Synthetic data only; not evidence of real LLM task gains.",
+                       "Fixed concentration; grouped generator matches estimator family.",
+                       "Online world uses one selected memory, memory-specific success probability, and no task difficulty."]
+        if c.get("include_noise_aware", False):
+            limitations.append("Noise-aware estimator uses known rates and online fractional latent counts (an explicit approximation, not an exact noisy Beta-binomial posterior).")
+        else:
+            limitations.append("Noise condition tests naive estimators only; noise correction is not included in this run.")
+        if len(c["seeds"]) < 20:
+            limitations.append("Fewer than 20 seeds: bootstrap intervals are exploratory.")
         summary = {"mode": mode, "per_seed": aggregate, "paired_comparisons": comparisons,
-                   "limitations": ["Synthetic data only; not evidence of real LLM task gains.",
-                                   "Fixed concentration; grouped generator matches estimator family.",
-                                   "Noise condition tests naive estimators only; no noise correction implemented.",
-                                   "Five seeds by default: bootstrap intervals are exploratory.",
-                                   "Online world uses one selected memory, memory-specific success probability, and no task difficulty."]}
+                   "limitations": limitations}
         json_write(output/"summary.json", summary)
         json_write(output/"memory_estimates.json", per_memory)
         logger.info("Completed successfully")

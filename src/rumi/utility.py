@@ -114,3 +114,47 @@ class HierarchicalUtility(UtilityState):
         # Total variance includes uncertainty about the shared group mean.
         variance = float(w @ (variances + (means-mean)**2))
         return Estimate(mean, max(0., variance), n)
+
+
+class NoiseAwareHierarchicalUtility(HierarchicalUtility):
+    """Hierarchical estimator with known binary-feedback noise rates.
+
+    The latent success is not observed.  For each observed label, the
+    estimator computes its posterior probability of being a latent success
+    under the current utility estimate and accumulates that probability as a
+    fractional success count.  This is an online EM/variational correction,
+    not an exact closed-form noisy Beta-binomial posterior; the approximation
+    is explicit so it can be compared against the naive hierarchical model.
+    """
+
+    def __init__(self, groups, concentration=12., grid_size=81,
+                 false_positive=0., false_negative=0.):
+        if (not math.isfinite(false_positive) or not math.isfinite(false_negative)
+                or false_positive < 0 or false_negative < 0
+                or false_positive + false_negative >= 1):
+            raise ValueError("Noise rates must be nonnegative and sum to less than one")
+        self.false_positive = float(false_positive)
+        self.false_negative = float(false_negative)
+        super().__init__(groups, concentration, grid_size)
+
+    def update(self, memory_id, observed_feedback):
+        if memory_id not in self.groups:
+            raise KeyError(memory_id)
+        if observed_feedback not in (0, 1):
+            raise ValueError("Feedback must be binary; missing feedback must be skipped")
+
+        # P(z=1 | y, p) under false-positive/false-negative observation noise.
+        p = min(max(self.score(memory_id), 1e-8), 1.-1e-8)
+        if observed_feedback == 1:
+            numerator = p * (1.-self.false_negative)
+            denominator = numerator + (1.-p) * self.false_positive
+        else:
+            numerator = p * self.false_negative
+            denominator = numerator + (1.-p) * (1.-self.false_positive)
+        latent_success_probability = numerator / denominator if denominator else p
+
+        # Counts are intentionally fractional: they are expected latent
+        # counts, while the denominator remains one observation per update.
+        self.counts[memory_id][0] += latent_success_probability
+        self.counts[memory_id][1] += 1.
+        self.cache.pop(self.groups[memory_id], None)

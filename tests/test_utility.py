@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
-from rumi.utility import IndependentUtility, HierarchicalUtility
+from rumi.utility import (IndependentUtility, HierarchicalUtility,
+                          NoiseAwareHierarchicalUtility)
 
 
 def test_independent_conjugacy():
@@ -61,3 +62,18 @@ def test_invalid_feedback(cls):
     assert m.estimate("a").feedback_count == 0
     with pytest.raises(KeyError):
         m.update("unknown", 1)
+
+
+def test_noise_aware_uses_fractional_latent_count():
+    m = NoiseAwareHierarchicalUtility({"a": "g"}, false_positive=.2, false_negative=.2)
+    m.update("a", 1)
+    # With the symmetric prior p=.5, P(latent=1 | observed=1)=.8.
+    assert m.counts["a"][0] == pytest.approx(.8)
+    assert m.estimate("a").feedback_count == pytest.approx(1.)
+
+
+def test_noise_aware_clean_feedback_is_binary():
+    m = NoiseAwareHierarchicalUtility({"a": "g"})
+    m.update("a", 1)
+    m.update("a", 0)
+    assert m.counts["a"] == pytest.approx([1., 2.])
