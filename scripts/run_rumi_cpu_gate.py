@@ -35,7 +35,8 @@ def _apply_due(queue, model, step, weighted):
         if event["due"] <= step:
             if weighted:
                 weighted_update(model, event["selected"], event["weights"],
-                                event["observed"])
+                                event["observed"],
+                                event.get("effective_mass", 1.))
             else:
                 for key in event["selected"]:
                     model.update(key, event["observed"])
@@ -80,9 +81,14 @@ def _run_condition(config, condition, seed):
         "M1": IndependentUtility(groups),
         "M2": HierarchicalUtility(groups, config["group_concentration"],
                                    config["grid_size"]),
-        "M3": RumiUtility(groups, config["group_concentration"],
-                          config["grid_size"], condition["false_positive"],
-                          condition["false_negative"]),
+        "M3": (
+            RumiUtility(groups, config["group_concentration"],
+                        config["grid_size"], condition["false_positive"],
+                        condition["false_negative"])
+            if config.get("m3_noise_aware", True)
+            else HierarchicalUtility(groups, config["group_concentration"],
+                                     config["grid_size"])
+        ),
     }
     banks = {}
     for name in methods:
@@ -108,8 +114,13 @@ def _run_condition(config, condition, seed):
                 ranked = [key for key, _ in candidates]
             else:
                 ranked = banks[name].rank_from_candidates(
-                    candidates, model, config["utility_weight"],
-                    config["cold_start_bonus"] if name == "M3" else 0.)
+                    candidates, model, (
+                        config.get("m3_utility_weight",
+                                   config["utility_weight"])
+                        if name == "M3" else config["utility_weight"]),
+                    (config.get("m3_cold_start_bonus",
+                                config["cold_start_bonus"])
+                     if name == "M3" else 0.))
             selected = ranked[:top_k]
             for key in selected:
                 banks[name].memories[key].retrieval_count += 1
@@ -125,14 +136,19 @@ def _run_condition(config, condition, seed):
             if model is not None and available:
                 weights = (attribution_weights(
                     selected, candidates, model, config["credit_temperature"],
-                    config["cold_start_bonus"], config.get("credit_utility_mix", .35),
-                    observed)
+                    config.get("m3_cold_start_bonus", config["cold_start_bonus"]), config.get("credit_utility_mix", .35),
+                    observed_feedback=observed,
+                    uniform_mix=config.get("credit_uniform_mix", 0.))
                     if name == "M3" else
                            {key: 1. / len(selected) for key in selected})
                 queues[name].append({
                     "due": step + condition["feedback_delay_steps"],
                     "selected": selected, "weights": weights,
                     "observed": observed,
+                    "effective_mass": (
+                        config.get("negative_credit_mass", 1.)
+                        if observed == 0
+                        else config.get("positive_credit_mass", 1.)),
                 })
             expected[name].append(success_probability)
             realized[name].append(latent)
@@ -148,7 +164,8 @@ def _run_condition(config, condition, seed):
             for event in queues[name]:
                 if name == "M3":
                     weighted_update(model, event["selected"], event["weights"],
-                                    event["observed"])
+                                    event["observed"],
+                                event.get("effective_mass", 1.))
                 else:
                     for key in event["selected"]:
                         model.update(key, event["observed"])

@@ -255,3 +255,24 @@ pgrep -af 'run_longmemeval|python.*RUMI'
 2. LoCoMo: [ACL 论文](https://aclanthology.org/2024.acl-long.747.pdf)；[官方仓库](https://github.com/snap-research/locomo)。
 3. MemoryAgentBench: [论文](https://arxiv.org/abs/2507.05257)。
 4. 用户提供的《RUMI 项目启动说明.md》：作为 RUMI 的问题定义、方法草图和阶段性约束；不把其中的草图当作已验证结论。
+
+### Phase 4.1: CPU mechanism optimization completed
+
+The previous gate showed that M3 attribution was too sharp under delayed/noisy
+set feedback and that negative OR-outcomes were underweighted. The optimized
+candidate adds a uniform responsibility floor, separate effective masses for
+positive and negative feedback, a lower M3 ranking weight, and keeps the known
+asymmetric-noise correction.
+
+Full CPU gate: /root/autodl-tmp/RUMI/runs/phase4-rumi-cpu-gate-final-v7-20260917
+(3 conditions x 16 seeds x M0--M3 = 192 units). Relative to M2, paired results
+were: clean expected success +0.00082 and estimate MAE -0.05924; asymmetric
+delayed expected success +0.00065 and estimate MAE +0.00097; noisy long-delay
+expected success -0.00018 and estimate MAE -0.01162. All success intervals
+included zero; MAE improved strongly in clean and long-delay conditions and was
+non-inferior in the middle condition. The latest suite is 38 passed, 1 skipped.
+
+This remains a synthetic mechanism gate, not a LongMemEval QA claim. It now
+passes the CPU entry criterion for frozen GPU validation: first fixed-pool
+BM25 plus Qwen reader, then dense retrieval, then cross-retriever stability.
+No GPU parameter search is planned.

@@ -56,3 +56,36 @@ the full dense confirmation therefore requires the standard GPU state.
 Every runner writes `progress.json`, flushes one record at a time, and prints
 the exact `watch -n 10 'cat .../progress.json'` command. Existing Phase 1--3
 runs are left untouched; new runs use new directories.
+
+## CPU optimization v7
+
+The previous gate showed that M3's fractional attribution was too sparse under
+delayed and noisy set-level feedback. The v7 candidate therefore adds three
+calibrated controls:
+
+- a 50% uniform responsibility floor, so a noisy label is not assigned almost
+  entirely to one co-selected memory;
+- effective negative-feedback mass 2.0 and positive-feedback mass 1.5, preserving
+  unequal credit while allowing a failure of an OR-style set outcome to inform
+  more than one item without broadcasting identical updates;
+- a separate M3 ranking weight of 0.40 and no extra cold-start ranking bonus.
+
+The full CPU gate is
+/root/autodl-tmp/RUMI/runs/phase4-rumi-cpu-gate-final-v7-20260917
+(3 conditions x 16 seeds x 4 methods = 192 units). Relative to M2, paired
+bootstrap intervals were:
+
+| condition | expected-success difference | estimate-MAE difference |
+|---|---:|---:|
+| clean immediate | +0.00082 [-0.00028, +0.00191] | -0.05924 [-0.06197, -0.05635] |
+| asymmetric delayed | +0.00065 [-0.00048, +0.00165] | +0.00097 [-0.00272, +0.00491] |
+| noisy long delay | -0.00018 [-0.00145, +0.00107] | -0.01162 [-0.01729, -0.00543] |
+
+All success intervals include zero and do not show a reliable M3 loss; utility
+estimation improves strongly in clean and long-delay conditions and is
+non-inferior in the middle condition. This passes the CPU entry gate for the
+next retriever/reader checks, but remains synthetic evidence rather than a
+LongMemEval QA result.
+
+The latest test suite has **38 passed, 1 skipped**. The optimized configuration
+is configs/rumi-cpu-gate-final-v7.yaml.

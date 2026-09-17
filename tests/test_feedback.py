@@ -36,3 +36,19 @@ def test_outcome_conditioned_credit_is_normalized():
                                   utility, observed_feedback=1)
     assert sum(weights.values()) == pytest.approx(1.)
     assert weights["a"] > weights["b"] > weights["c"]
+
+def test_uniform_mix_preserves_order_and_normalization():
+    utility = IndependentUtility({"a": "g", "b": "g", "c": "g"})
+    weights = attribution_weights(
+        ["a", "b", "c"], [("a", .9), ("b", .5), ("c", .2)],
+        utility, observed_feedback=1, uniform_mix=.5)
+    assert sum(weights.values()) == pytest.approx(1.)
+    assert weights["a"] > weights["b"] > weights["c"]
+
+
+def test_effective_mass_is_weighted_not_broadcast():
+    utility = IndependentUtility({"a": "g", "b": "g"})
+    weighted_update(utility, ["a", "b"], {"a": .25, "b": .75},
+                    observed_feedback=0, effective_mass=2.)
+    assert utility.counts["a"] == pytest.approx([0., .5])
+    assert utility.counts["b"] == pytest.approx([0., 1.5])

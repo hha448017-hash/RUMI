@@ -17,7 +17,8 @@ import numpy as np
 def attribution_weights(selected: Iterable[str], candidates,
                         utility=None, temperature: float = .5,
                         cold_start_bonus: float = 0., utility_mix: float = .35,
-                        observed_feedback: int | None = None
+                        observed_feedback: int | None = None,
+                        uniform_mix: float = 0.
                         ) -> dict[str, float]:
     """Return deterministic nonnegative responsibilities summing to one.
 
@@ -35,8 +36,10 @@ def attribution_weights(selected: Iterable[str], candidates,
     if (not math.isfinite(float(temperature)) or float(temperature) <= 0
             or not math.isfinite(float(cold_start_bonus))
             or float(cold_start_bonus) < 0 or not math.isfinite(float(utility_mix))
-            or not 0 <= float(utility_mix) <= 1):
-        raise ValueError("invalid attribution temperature, bonus, or utility mix")
+            or not 0 <= float(utility_mix) <= 1
+            or not math.isfinite(float(uniform_mix))
+            or not 0 <= float(uniform_mix) <= 1):
+        raise ValueError("invalid attribution temperature, bonus, utility mix, or uniform mix")
     score_by_id = {str(key): float(score) for key, score in candidates}
     logits = []
     support = []
@@ -91,6 +94,14 @@ def attribution_weights(selected: Iterable[str], candidates,
     if not total or not math.isfinite(total):
         weights = np.ones(len(selected), dtype=float)
         total = float(len(selected))
+    # A small uniform component is a conservative safeguard against assigning
+    # nearly all of a delayed/noisy task label to one memory.  It preserves the
+    # non-broadcasting property (one unit of total mass) while retaining a
+    # minimum exploration/update path for co-selected memories.
+    if uniform_mix:
+        weights = ((1. - float(uniform_mix)) * weights
+                   + float(uniform_mix) / len(selected))
+        total = float(weights.sum())
     return {key: float(value / total) for key, value in zip(selected, weights)}
 
 
@@ -117,18 +128,28 @@ def corrupt_feedback(label: int, rng, symmetric: float = 0.,
 
 
 def weighted_update(utility, selected: Iterable[str], weights: Mapping[str, float],
-                    observed_feedback: int):
-    """Apply exactly one effective observation split across selected memories."""
+                    observed_feedback: int, effective_mass: float = 1.):
+    """Apply a calibrated effective observation mass across selected memories.
+
+    Positive set-level feedback normally carries one unit of causal credit. A
+    negative OR-outcome can carry more distributed evidence because every
+    selected item is implicated, while the weights remain unequal and never
+    broadcast an identical update.
+    """
     if utility is None:
         return
     selected = [str(key) for key in selected]
     if observed_feedback not in (0, 1):
         raise ValueError("observed_feedback must be binary")
+    if (not math.isfinite(float(effective_mass))
+            or float(effective_mass) < 0):
+        raise ValueError("effective_mass must be finite and nonnegative")
     if not selected:
         return
     total = sum(float(weights.get(key, 0.)) for key in selected)
     if not math.isfinite(total) or total <= 0:
         raise ValueError("Attribution weights must have positive finite mass")
+    scale = float(effective_mass) / total
     for key in selected:
         utility.update_weighted(key, int(observed_feedback),
-                                float(weights.get(key, 0.)) / total)
+                                float(weights.get(key, 0.)) * scale)
