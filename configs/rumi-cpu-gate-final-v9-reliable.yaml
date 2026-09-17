@@ -1,0 +1,60 @@
+seeds:
+- 11
+- 22
+- 33
+- 44
+- 55
+- 66
+- 77
+- 88
+- 99
+- 111
+- 122
+- 133
+- 144
+- 155
+- 166
+- 177
+n_memories: 48
+n_groups: 8
+timesteps: 300
+candidate_count: 12
+top_k: 3
+group_concentration: 12.0
+grid_size: 81
+feedback_probability: 0.75
+utility_weight: 0.2
+credit_temperature: 0.5
+credit_utility_mix: 0.5
+cold_start_bonus: 0.04
+forgetting_rate: 0.01
+group_signal: 0.75
+truth_low: 0.03
+truth_high: 0.7
+group_mean_low: 0.08
+group_mean_high: 0.6
+bootstrap_samples: 2000
+conditions:
+- name: clean_immediate
+  false_positive: 0.0
+  false_negative: 0.0
+  feedback_delay_steps: 0
+  group_signal: 0.75
+- name: asymmetric_delayed
+  false_positive: 0.1
+  false_negative: 0.25
+  feedback_delay_steps: 4
+  group_signal: 0.75
+- name: noisy_long_delay
+  false_positive: 0.18
+  false_negative: 0.3
+  feedback_delay_steps: 10
+  group_signal: 0.75
+credit_uniform_mix: 0.5
+negative_credit_mass: 2.0
+positive_credit_mass: 1.5
+m3_utility_weight: 0.6
+m3_cold_start_bonus: 0.0
+m3_noise_aware: true
+rank_fusion: true
+m3_reliability_weighting: true

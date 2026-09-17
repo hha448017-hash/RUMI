@@ -37,6 +37,19 @@ def _candidate_pool_hash(candidates):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def _effective_utility_weight(config, method):
+    """Return the utility weight after optional observation-reliability gating."""
+    weight = (config["m3_utility_weight"]
+              if method.kind == "rumi" else config["utility_weight"])
+    if (method.kind == "rumi"
+            and config.get("m3_reliability_weighting", False)
+            and method.utility is not None):
+        fp = float(getattr(method.utility, "false_positive", 0.))
+        fn = float(getattr(method.utility, "false_negative", 0.))
+        weight *= max(0., 1. - fp - fn)
+    return weight
+
+
 def _apply_due_feedback(method, step):
     """Apply all feedback events whose delay has elapsed; return event count."""
     due, pending = [], []
@@ -45,7 +58,8 @@ def _apply_due_feedback(method, step):
     method.pending_feedback = pending
     for event in due:
         weighted_update(method.utility, event["selected_ids"],
-                        event["credit_weights"], event["observed_feedback"])
+                        event["credit_weights"], event["observed_feedback"],
+                        event.get("effective_mass", 1.))
     return len(due)
 
 
@@ -54,7 +68,8 @@ def _flush_feedback(method):
     count = 0
     for event in method.pending_feedback:
         weighted_update(method.utility, event["selected_ids"],
-                        event["credit_weights"], event["observed_feedback"])
+                        event["credit_weights"], event["observed_feedback"],
+                        event.get("effective_mass", 1.))
         count += 1
     method.pending_feedback = []
     return count
@@ -98,6 +113,21 @@ def _validate_config(config):
     utility_mix = float(config.get("credit_utility_mix", .35))
     if not np.isfinite(utility_mix) or not 0 <= utility_mix <= 1:
         raise ValueError("credit_utility_mix must lie in [0, 1]")
+    uniform_mix = float(config.get("credit_uniform_mix", 0.))
+    if not np.isfinite(uniform_mix) or not 0 <= uniform_mix <= 1:
+        raise ValueError("credit_uniform_mix must lie in [0, 1]")
+    negative_mass = float(config.get("negative_credit_mass", 1.))
+    positive_mass = float(config.get("positive_credit_mass", 1.))
+    if (not np.isfinite(negative_mass) or negative_mass < 0
+            or not np.isfinite(positive_mass) or positive_mass < 0):
+        raise ValueError("credit masses must be finite and nonnegative")
+    m3_weight = float(config.get("m3_utility_weight",
+                                 config.get("utility_weight", 0.)))
+    if not np.isfinite(m3_weight) or m3_weight < 0:
+        raise ValueError("m3_utility_weight must be nonnegative")
+    m3_bonus = float(config.get("m3_cold_start_bonus", bonus))
+    if not np.isfinite(m3_bonus) or m3_bonus < 0:
+        raise ValueError("m3_cold_start_bonus must be nonnegative")
     config["feedback_delay_steps"] = delay
     config["feedback_false_positive"] = fp
     config["feedback_false_negative"] = fn
@@ -105,6 +135,11 @@ def _validate_config(config):
     config["credit_temperature"] = temperature
     config["cold_start_bonus"] = bonus
     config["credit_utility_mix"] = utility_mix
+    config["credit_uniform_mix"] = uniform_mix
+    config["negative_credit_mass"] = negative_mass
+    config["positive_credit_mass"] = positive_mass
+    config["m3_utility_weight"] = m3_weight
+    config["m3_cold_start_bonus"] = m3_bonus
     config["fixed_candidate_pool"] = bool(
         config.get("fixed_candidate_pool", retrieval_backend == "bm25"))
     return retrieval_backend, progress_every
@@ -231,12 +266,19 @@ def main():
                         candidates_for_method, top_k)
                     ranked_ids = method.bank.rank_from_candidates(candidates_for_method)
                 else:
+                    utility_weight = _effective_utility_weight(config, method)
+                    cold_start_bonus = (
+                        config["m3_cold_start_bonus"]
+                        if method.kind == "rumi"
+                        else config["cold_start_bonus"])
                     selected = method.bank.select_from_candidates(
                         candidates_for_method, top_k, method.utility,
-                        config["utility_weight"], config["cold_start_bonus"])
+                        utility_weight, cold_start_bonus,
+                        bool(config.get("rank_fusion", False)))
                     ranked_ids = method.bank.rank_from_candidates(
                         candidates_for_method, method.utility,
-                        config["utility_weight"], config["cold_start_bonus"])
+                        utility_weight, cold_start_bonus,
+                        bool(config.get("rank_fusion", False)))
 
                 evidence_hit = len(set(selected) & example.answer_session_ids)
                 response = None
@@ -265,14 +307,20 @@ def main():
                         credit = attribution_weights(
                             selected, candidates_for_method, method.utility,
                             config["credit_temperature"],
-                            config["cold_start_bonus"],
-                            config["credit_utility_mix"], observed)
+                            config["m3_cold_start_bonus"],
+                            config["credit_utility_mix"],
+                            observed_feedback=observed,
+                            uniform_mix=config["credit_uniform_mix"])
                         method.pending_feedback.append({
                             "created_step": index,
                             "due_step": index + config["feedback_delay_steps"],
                             "selected_ids": list(selected),
                             "credit_weights": credit,
                             "observed_feedback": int(observed),
+                            "effective_mass": (
+                                config["negative_credit_mass"]
+                                if observed == 0
+                                else config["positive_credit_mass"]),
                         })
                         scheduled = True
                         if config["feedback_delay_steps"] == 0:
@@ -296,13 +344,21 @@ def main():
                     "evidence_session_ids": sorted(example.answer_session_ids),
                     "evidence_hit_count": evidence_hit,
                     "evidence_recall_at_k": evidence_hit / max(1, len(example.answer_session_ids)),
-                    "reranked": int(method.kind != "similarity" and
-                                     selected != ranked_ids[:len(selected)]),
+                    "reranked": int(
+                        method.kind != "similarity"
+                        and selected != [key for key, _ in
+                                         candidates_for_method[:len(selected)]]),
+                    "rank_fusion": int(bool(config.get("rank_fusion", False))),
                     "utility_before": before, "utility_after": after,
                     "credit_weights": credit,
                     "feedback_available": int(observed is not None),
                     "observed_feedback": observed,
                     "feedback_scheduled": int(scheduled),
+                    "feedback_effective_mass": (
+                        (config["negative_credit_mass"]
+                         if observed == 0
+                         else config["positive_credit_mass"])
+                        if observed is not None else None),
                     "feedback_applied_now": applied_now,
                     "feedback_delay_steps": config["feedback_delay_steps"],
                     "pending_feedback_count": len(method.pending_feedback),

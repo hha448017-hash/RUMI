@@ -113,14 +113,21 @@ def _run_condition(config, condition, seed):
             if model is None:
                 ranked = [key for key, _ in candidates]
             else:
+                utility_weight = (config.get("m3_utility_weight",
+                                              config["utility_weight"])
+                                   if name == "M3"
+                                   else config["utility_weight"])
+                if (name == "M3"
+                        and config.get("m3_reliability_weighting", False)):
+                    fp = float(getattr(model, "false_positive", 0.))
+                    fn = float(getattr(model, "false_negative", 0.))
+                    utility_weight *= max(0., 1. - fp - fn)
+                cold_start_bonus = (config.get("m3_cold_start_bonus",
+                                                config["cold_start_bonus"])
+                                    if name == "M3" else 0.)
                 ranked = banks[name].rank_from_candidates(
-                    candidates, model, (
-                        config.get("m3_utility_weight",
-                                   config["utility_weight"])
-                        if name == "M3" else config["utility_weight"]),
-                    (config.get("m3_cold_start_bonus",
-                                config["cold_start_bonus"])
-                     if name == "M3" else 0.))
+                    candidates, model, utility_weight, cold_start_bonus,
+                    bool(config.get("rank_fusion", False)))
             selected = ranked[:top_k]
             for key in selected:
                 banks[name].memories[key].retrieval_count += 1

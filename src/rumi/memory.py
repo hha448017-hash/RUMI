@@ -48,25 +48,26 @@ class MemoryBank:
         return [(self._ids[int(i)], float(scores[int(i)])) for i in order]
 
     def select_from_candidates(self, candidates, top_k, utility=None, weight=0.,
-                               cold_start_bonus=0.):
+                               cold_start_bonus=0., rank_fusion=False):
         if (not 1 <= top_k <= len(candidates) or not np.isfinite(weight)
                 or weight < 0 or not np.isfinite(cold_start_bonus)
                 or cold_start_bonus < 0):
             raise ValueError("Invalid top_k, utility weight, or cold-start bonus")
         ranked = self.rank_from_candidates(candidates, utility, weight,
-                                           cold_start_bonus)
+                                           cold_start_bonus, rank_fusion)
         for key in ranked[:top_k]:
             self.memories[key].retrieval_count += 1
         return ranked[:top_k]
 
     def rank_from_candidates(self, candidates, utility=None, weight=0.,
-                             cold_start_bonus=0.):
+                             cold_start_bonus=0., rank_fusion=False):
         """Return the full deterministic utility-adjusted candidate ranking."""
         if (not candidates or not np.isfinite(weight) or weight < 0
                 or not np.isfinite(cold_start_bonus) or cold_start_bonus < 0):
             raise ValueError("Invalid candidates, utility weight, or cold-start bonus")
         scored = []
-        for key, sim in candidates:
+        candidate_count = len(candidates)
+        for position, (key, sim) in enumerate(candidates):
             utility_term = 0.
             exposure = 0.
             confidence = 0.
@@ -83,18 +84,30 @@ class MemoryBank:
             if utility and cold_start_bonus:
                 cold_term = (cold_start_bonus * (1. - confidence)
                              / np.sqrt(1. + exposure))
-            scored.append((key, float(sim) + utility_term + cold_term))
-        return [key for key, _ in sorted(scored, key=lambda x: (-x[1], x[0]))]
+            if rank_fusion:
+                # BM25 scores are query- and corpus-dependent.  Use only the
+                # deterministic within-pool rank as the retrieval prior, so
+                # the utility term has a comparable scale across questions.
+                lexical_term = 1. - position / max(1, candidate_count - 1)
+                score = lexical_term + utility_term + cold_term
+            else:
+                score = float(sim) + utility_term + cold_term
+            scored.append((key, float(score), position))
+        if rank_fusion:
+            order = sorted(scored, key=lambda x: (-x[1], x[2], x[0]))
+        else:
+            order = sorted(scored, key=lambda x: (-x[1], x[0]))
+        return [key for key, _, _ in order]
 
     def retrieve(self, query_embedding, candidate_count, top_k, utility=None,
-                 weight=0., cold_start_bonus=0.):
+                 weight=0., cold_start_bonus=0., rank_fusion=False):
         if (not 1 <= top_k <= candidate_count or not np.isfinite(weight)
                 or weight < 0 or not np.isfinite(cold_start_bonus)
                 or cold_start_bonus < 0):
             raise ValueError("Require 1 <= top_k <= candidate_count and nonnegative weight")
         candidates = self.candidates(query_embedding, candidate_count)
         return self.select_from_candidates(candidates, top_k, utility, weight,
-                                           cold_start_bonus)
+                                           cold_start_bonus, rank_fusion)
 
     def save(self, path):
         Path(path).write_text(json.dumps([asdict(m) for m in self.memories.values()], ensure_ascii=False), encoding="utf-8")
