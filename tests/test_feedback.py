@@ -1,0 +1,38 @@
+import numpy as np
+import pytest
+
+from rumi.feedback import attribution_weights, corrupt_feedback, weighted_update
+from rumi.utility import IndependentUtility
+
+
+def test_attribution_weights_are_normalized_and_score_sensitive():
+    utility = IndependentUtility({"a": "g", "b": "g", "c": "g"})
+    weights = attribution_weights(["a", "b", "c"],
+                                  [("a", 3.), ("b", 1.), ("c", 0.)],
+                                  utility, temperature=.5)
+    assert sum(weights.values()) == pytest.approx(1.)
+    assert weights["a"] > weights["b"] > weights["c"]
+
+
+def test_weighted_feedback_does_not_broadcast():
+    utility = IndependentUtility({"a": "g", "b": "g"})
+    weighted_update(utility, ["a", "b"], {"a": .2, "b": .8}, 1)
+    assert utility.counts["a"] == pytest.approx([.2, .2])
+    assert utility.counts["b"] == pytest.approx([.8, .8])
+
+
+def test_asymmetric_noise_uses_label_direction():
+    class FixedRng:
+        def random(self):
+            return .5
+    assert corrupt_feedback(0, FixedRng(), false_positive=1., false_negative=0.) == 1
+    assert corrupt_feedback(1, FixedRng(), false_positive=0., false_negative=0.) == 1
+
+
+def test_outcome_conditioned_credit_is_normalized():
+    utility = IndependentUtility({"a": "g", "b": "g", "c": "g"})
+    weights = attribution_weights(["a", "b", "c"],
+                                  [("a", .9), ("b", .5), ("c", .2)],
+                                  utility, observed_feedback=1)
+    assert sum(weights.values()) == pytest.approx(1.)
+    assert weights["a"] > weights["b"] > weights["c"]

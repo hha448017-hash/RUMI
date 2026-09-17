@@ -19,11 +19,77 @@ from collections import Counter
 import numpy as np
 
 from .memory import Memory, MemoryBank
-from .utility import IndependentUtility, HierarchicalUtility
+from .utility import (IndependentUtility, HierarchicalUtility, RumiUtility)
 
 
 _TOKEN = re.compile(r"[A-Za-z0-9]+(?:[_'-][A-Za-z0-9]+)?")
 _DATE = re.compile(r"^(\d{4}/\d{2}/\d{2} \([^)]*\) \d{2}:\d{2})")
+
+
+def _iter_json_array(path, chunk_size=1 << 20):
+    """Stream objects from a top-level JSON array without materializing it.
+
+    The cleaned LongMemEval file is hundreds of megabytes while the no-card
+    container is capped at 2 GiB.  ``json.loads`` temporarily holds the raw
+    string, decoded list, and nested objects simultaneously; this small
+    decoder retains only the current chunk and one example at a time and lets
+    ``limit`` stop before reading the rest of the file.
+    """
+    decoder = json.JSONDecoder()
+    with Path(path).open("r", encoding="utf-8") as handle:
+        buffer = ""
+        eof = False
+
+        def fill():
+            nonlocal buffer, eof
+            if not eof:
+                part = handle.read(chunk_size)
+                if part:
+                    buffer += part
+                else:
+                    eof = True
+
+        fill()
+        while True:
+            buffer = buffer.lstrip()
+            if not buffer:
+                if eof:
+                    raise ValueError("JSON array is incomplete")
+                fill()
+                continue
+            if buffer[0] != "[":
+                raise ValueError("LongMemEval JSON root must be a list")
+            buffer = buffer[1:]
+            break
+
+        need_value = True
+        while True:
+            buffer = buffer.lstrip()
+            if not buffer and not eof:
+                fill()
+                continue
+            if not buffer:
+                raise ValueError("JSON array is incomplete")
+            if buffer[0] == "]" and need_value:
+                return
+            if not need_value:
+                if buffer[0] == ",":
+                    buffer = buffer[1:]
+                    need_value = True
+                    continue
+                if buffer[0] == "]":
+                    return
+                raise ValueError("Expected comma or closing bracket in JSON array")
+            try:
+                value, end = decoder.raw_decode(buffer)
+            except json.JSONDecodeError:
+                if eof:
+                    raise ValueError("Invalid or truncated JSON array")
+                fill()
+                continue
+            yield value
+            buffer = buffer[end:]
+            need_value = False
 
 
 def parse_benchmark_date(value: str) -> datetime:
@@ -77,18 +143,16 @@ class LongMemEvalDataset:
     @classmethod
     def load(cls, path, limit=None):
         path = Path(path)
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(payload, list):
-            raise ValueError("LongMemEval JSON root must be a list")
         if limit is not None:
             if not isinstance(limit, int) or limit < 1:
                 raise ValueError("limit must be a positive integer")
-            payload = payload[:limit]
         examples = []
         dropped_empty_turns = 0
         deduplicated_sessions = 0
         reordered_examples = 0
-        for raw in payload:
+        for raw in _iter_json_array(path):
+            if limit is not None and len(examples) >= limit:
+                break
             required = {"question_id", "question_type", "question", "answer", "question_date",
                         "haystack_session_ids", "haystack_dates", "haystack_sessions", "answer_session_ids"}
             missing = required - set(raw)
@@ -271,11 +335,48 @@ class OnlineMethod:
     grouper: OnlineGrouper
     utility: object | None
     memories_seen: set[str]
+    # ``kind`` keeps the stable M0/M1/M2/M3 display label independent from the
+    # implementation selected by the runner.  Old callers that construct the
+    # dataclass directly continue to use ``name`` as the kind.
+    kind: str | None = None
+    utility_params: dict | None = None
+    pending_feedback: list = None
+
+    def __post_init__(self):
+        if self.kind is None:
+            self.kind = self.name
+        if self.utility_params is None:
+            self.utility_params = {}
+        if self.pending_feedback is None:
+            self.pending_feedback = []
 
 
-def new_methods(n_groups=8, concentration=12., grid_size=81):
-    return {name: OnlineMethod(name, MemoryBank(), OnlineGrouper(n_groups),
-                               None, set()) for name in ("similarity", "independent", "hierarchical")}
+def new_methods(n_groups=8, concentration=12., grid_size=81,
+                method_names=None, false_positive=0., false_negative=0.):
+    """Create online methods, optionally using the explicit M0--M3 labels.
+
+    Defaults intentionally preserve the original three-method runs.  A new
+    experiment can request ``["M0", "M1", "M2", "M3"]``; the labels map to
+    similarity, independent, hierarchical, and the improved RUMI utility.
+    """
+    aliases = {"M0": "similarity", "M1": "independent",
+               "M2": "hierarchical", "M3": "rumi"}
+    labels = (list(method_names) if method_names is not None
+              else ["similarity", "independent", "hierarchical"])
+    allowed = {"similarity", "independent", "hierarchical", "rumi",
+               "M0", "M1", "M2", "M3"}
+    if not labels or any(label not in allowed for label in labels):
+        raise ValueError(f"Unknown method label; choose from {sorted(allowed)}")
+    if len(set(labels)) != len(labels):
+        raise ValueError("Method labels must be unique")
+    params = {"concentration": concentration, "grid_size": grid_size,
+              "false_positive": float(false_positive),
+              "false_negative": float(false_negative)}
+    return {
+        label: OnlineMethod(label, MemoryBank(), OnlineGrouper(n_groups),
+                            None, set(), aliases.get(label, label), dict(params))
+        for label in labels
+    }
 
 
 def add_sessions(method: OnlineMethod, sessions: Iterable[LongMemSession], encoder):
@@ -290,15 +391,27 @@ def add_sessions(method: OnlineMethod, sessions: Iterable[LongMemSession], encod
                                metadata={"session_date": session.date}))
         method.memories_seen.add(session.session_id)
         groups[session.session_id] = group
-    if method.name == "independent":
+    if method.kind == "independent":
         if method.utility is None:
-            method.utility = IndependentUtility(groups)
+            params = method.utility_params or {}
+            method.utility = IndependentUtility(
+                groups, params.get("prior_alpha", 1.), params.get("prior_beta", 1.))
         else:
             for key, group in groups.items():
                 method.utility.register(key, group)
-    elif method.name == "hierarchical":
+    elif method.kind == "hierarchical":
         if method.utility is None:
-            method.utility = HierarchicalUtility(groups)
+            params = method.utility_params or {}
+            method.utility = HierarchicalUtility(
+                groups, params.get("concentration", 12.),
+                params.get("grid_size", 81))
+        else:
+            for key, group in groups.items():
+                method.utility.register(key, group)
+    elif method.kind == "rumi":
+        params = method.utility_params or {}
+        if method.utility is None:
+            method.utility = RumiUtility(groups, **params)
         else:
             for key, group in groups.items():
                 method.utility.register(key, group)

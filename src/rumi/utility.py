@@ -15,7 +15,11 @@ import numpy as np
 class Estimate:
     mean: float
     variance: float
-    feedback_count: int
+    # Fractional feedback is intentional: credit assignment and noisy-label
+    # correction turn one task outcome into an effective, weighted
+    # observation.  Keeping this as a float avoids silently rounding away the
+    # attribution signal.
+    feedback_count: float
 
 
 class UtilityState(ABC):
@@ -40,11 +44,56 @@ class UtilityState(ABC):
     def _on_register(self, memory_id, group):
         return None
 
-    def update(self, memory_id, observed_feedback):
+    @staticmethod
+    def _validate_feedback(observed_feedback):
         if observed_feedback not in (0, 1):
             raise ValueError("Feedback must be binary; missing feedback must be skipped")
-        self.counts[memory_id][0] += int(observed_feedback)
-        self.counts[memory_id][1] += 1
+
+    @staticmethod
+    def _validate_weight(weight):
+        if (not isinstance(weight, (int, float, np.integer, np.floating))
+                or not math.isfinite(float(weight)) or float(weight) < 0):
+            raise ValueError("Feedback weight must be a finite nonnegative number")
+        return float(weight)
+
+    def update(self, memory_id, observed_feedback):
+        """Apply one full observation (backwards-compatible convenience API)."""
+        return self.update_weighted(memory_id, observed_feedback, 1.0)
+
+    def update_weighted(self, memory_id, observed_feedback, weight=1.0):
+        """Apply a fractional observation without broadcasting task feedback.
+
+        ``weight`` contributes to the effective sample size.  A selected set
+        therefore contributes one observation in total when attribution
+        weights sum to one, rather than one duplicate observation per memory.
+        """
+        if memory_id not in self.groups:
+            raise KeyError(memory_id)
+        self._validate_feedback(observed_feedback)
+        weight = self._validate_weight(weight)
+        self.counts[memory_id][0] += weight * float(observed_feedback)
+        self.counts[memory_id][1] += weight
+
+    def decay(self, factor):
+        """Forget old evidence by shrinking effective counts toward the prior.
+
+        ``factor=1`` keeps all evidence and ``factor=0`` forgets it entirely.
+        Counts are not removed from the memory bank; only their statistical
+        influence decays, which preserves chronology and avoids destructive
+        deletion of potentially useful memories.
+        """
+        if (not isinstance(factor, (int, float, np.integer, np.floating))
+                or not math.isfinite(float(factor)) or not 0 <= float(factor) <= 1):
+            raise ValueError("Decay factor must lie in [0, 1]")
+        factor = float(factor)
+        for values in self.counts.values():
+            values[0] *= factor
+            values[1] *= factor
+        self._last_decay_factor = factor
+        self._on_decay()
+
+    def _on_decay(self):
+        return None
 
     @abstractmethod
     def estimate(self, memory_id):
@@ -52,6 +101,19 @@ class UtilityState(ABC):
 
     def score(self, memory_id):
         return self.estimate(memory_id).mean
+
+    def confidence(self, memory_id, prior_strength=2.0):
+        """Effective evidence confidence in [0, 1] for safe reranking.
+
+        A cold-start posterior should not be allowed to overturn a strong
+        lexical match merely because its prior mean is 0.5.  Confidence grows
+        smoothly with effective feedback and is used only to gate the utility
+        adjustment, not to change posterior estimates.
+        """
+        if not math.isfinite(float(prior_strength)) or prior_strength <= 0:
+            raise ValueError("prior_strength must be positive")
+        exposure = max(0., float(self.estimate(memory_id).feedback_count))
+        return exposure / (exposure + float(prior_strength))
 
 
 class IndependentUtility(UtilityState):
@@ -88,9 +150,12 @@ class HierarchicalUtility(UtilityState):
         self.members.setdefault(group, []).append(memory_id)
         self.cache.pop(group, None)
 
-    def update(self, memory_id, observed_feedback):
-        super().update(memory_id, observed_feedback)
+    def update_weighted(self, memory_id, observed_feedback, weight=1.0):
+        super().update_weighted(memory_id, observed_feedback, weight)
         self.cache.pop(self.groups[memory_id], None)
+
+    def _on_decay(self):
+        self.cache.clear()
 
     def _weights(self, group):
         if group not in self.cache:
@@ -151,11 +216,13 @@ class NoiseAwareHierarchicalUtility(HierarchicalUtility):
             denominator = numerator + (1.-p) * (1.-self.false_positive)
         return numerator / denominator if denominator else p
 
-    def update(self, memory_id, observed_feedback):
+    def update_weighted(self, memory_id, observed_feedback, weight=1.0):
         if memory_id not in self.groups:
             raise KeyError(memory_id)
-        if observed_feedback not in (0, 1):
-            raise ValueError("Feedback must be binary; missing feedback must be skipped")
+        self._validate_feedback(observed_feedback)
+        weight = self._validate_weight(weight)
+        if weight == 0:
+            return
 
         # P(z=1 | y, p) under false-positive/false-negative observation noise.
         p = min(max(self.score(memory_id), 1e-8), 1.-1e-8)
@@ -163,8 +230,8 @@ class NoiseAwareHierarchicalUtility(HierarchicalUtility):
 
         # Counts are intentionally fractional: they are expected latent
         # counts, while the denominator remains one observation per update.
-        self.counts[memory_id][0] += latent_success_probability
-        self.counts[memory_id][1] += 1.
+        self.counts[memory_id][0] += weight * latent_success_probability
+        self.counts[memory_id][1] += weight
         self.cache.pop(self.groups[memory_id], None)
 
 
@@ -206,11 +273,13 @@ class EstimatedNoiseHierarchicalUtility(NoiseAwareHierarchicalUtility):
         self.false_positive = float(fp)
         self.false_negative = float(fn)
 
-    def update(self, memory_id, observed_feedback):
+    def update_weighted(self, memory_id, observed_feedback, weight=1.0):
         if memory_id not in self.groups:
             raise KeyError(memory_id)
-        if observed_feedback not in (0, 1):
-            raise ValueError("Feedback must be binary; missing feedback must be skipped")
+        self._validate_feedback(observed_feedback)
+        weight = self._validate_weight(weight)
+        if weight == 0:
+            return
 
         p = min(max(self.score(memory_id), 1e-8), 1.-1e-8)
         latent_success_probability = self._latent_probability(p, observed_feedback)
@@ -218,13 +287,38 @@ class EstimatedNoiseHierarchicalUtility(NoiseAwareHierarchicalUtility):
 
         # Expected confusion-matrix counts under the current latent posterior.
         if observed_feedback == 1:
-            self.fp_alpha += latent_failure_probability
-            self.fn_beta += latent_success_probability
+            self.fp_alpha += weight * latent_failure_probability
+            self.fn_beta += weight * latent_success_probability
         else:
-            self.fp_beta += latent_failure_probability
-            self.fn_alpha += latent_success_probability
+            self.fp_beta += weight * latent_failure_probability
+            self.fn_alpha += weight * latent_success_probability
         self._refresh_noise_rates()
 
-        self.counts[memory_id][0] += latent_success_probability
-        self.counts[memory_id][1] += 1.
+        self.counts[memory_id][0] += weight * latent_success_probability
+        self.counts[memory_id][1] += weight
         self.cache.pop(self.groups[memory_id], None)
+
+    def _on_decay(self):
+        super()._on_decay()
+        for name in ("fp_alpha", "fp_beta", "fn_alpha", "fn_beta"):
+            value = getattr(self, name)
+            if value is not None:
+                prior = self.noise_prior_alpha if name.endswith("alpha") else self.noise_prior_beta
+                setattr(self, name, prior + (value - prior) * self._last_decay_factor)
+        self._refresh_noise_rates()
+
+
+class RumiUtility(NoiseAwareHierarchicalUtility):
+    """Utility model used by the improved online RUMI path (M3).
+
+    M3 combines hierarchical sharing with fractional credit updates and an
+    explicit observation-noise model.  The caller supplies the attribution
+    weight; this class never duplicates a task label across all selected
+    memories.  ``false_positive`` and ``false_negative`` describe the
+    *assumed* feedback channel and may both be zero for clean feedback.
+    """
+
+    def __init__(self, groups, concentration=12., grid_size=81,
+                 false_positive=0., false_negative=0.):
+        super().__init__(groups, concentration, grid_size,
+                         false_positive, false_negative)

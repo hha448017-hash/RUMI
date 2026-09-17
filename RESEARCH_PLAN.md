@@ -85,7 +85,7 @@ RUMI 是一个**记忆效用建模方法**，不是一个新的 benchmark。正�
 - 固定 LongMemEval-S cleaned 的数据路径、500 问题顺序、session granularity、seed 和配置快照。
 - 完成数据适配：去空 turn、去重完全重复 session、按时间排序，并输出 manifest/诊断。
 - 完成 MemoryBank、独立/层次效用状态、在线 runner、本地 Qwen3-14B Transformers 后端。
-- 测试集当前为 27 个单元测试；每次运行保留 `config.yaml`、`summary.json`、`dataset_manifest.json`、`records.jsonl` 和 `progress.json`。
+- 测试集当前为 36 个单元测试（1 个可选 dense 测试在无 transformers 环境跳过）；每次运行保留 `config.yaml`、`summary.json`、`dataset_manifest.json`、`records.jsonl` 和 `progress.json`。
 
 ### Phase 1：合成机制实验（M1/M2 pilot、M3 和 M4 审计已完成）
 
@@ -134,6 +134,33 @@ Phase 2 结果：`structured_clean` 的 task success 为 M0/M1/M2/M3/M4 = 0.6357
 - 同一检索器内的效用方法比较已完成：Hash 下 M1−M0 的 R@5 +0.0127（CI [0.0050, 0.0217]），QA +0.004（CI [-0.006, 0.016]）；M2−M0 的 R@5 -0.0054（CI [-0.0148, 0.0030]），QA -0.008（CI [-0.0201, 0.0040]）。BM25 下 M1−M0 的 R@5 +0.002（CI [0, 0.005]），QA +0.004（CI [-0.004, 0.012]）；M2−M0 的 R@5 +0.001（CI [0, 0.003]），QA 0（CI [0, 0]）。目前不能宣称 RUMI 效用重排在真实 benchmark 上带来稳定提升。
 - 已准备本地 BERT-base-uncased mean-pooling dense baseline：模型来自 `/root/autodl-pub/BERT-Pretrain-Model/bert-base-uncased.zip`，解压到 `/root/autodl-tmp/RUMI/models/bert-base-uncased`；CPU smoke 已验证输出为 768 维单位向量。它是通用 BERT dense 对照，不是 instruction-tuned sentence embedding，结果需单独标注。
 
+### Phase 3.5：固定候选池与反馈归因升级（2026-09-17）
+
+Phase 3 的 GPU 结果显示：BM25/Hash 检索器差异远大于旧版效用重排差异，
+而旧 runner 把同一个任务成功/失败完整复制给所有 selected memories。因而
+先在无卡环境完成结构性修正，再决定是否启动新的 GPU reader 运行：
+
+- BM25 采用单一 append-only index，每个问题只生成一次 candidate pool；
+  M0/M1/M2/M3 只在该池内重排，记录 candidate-pool hash 并逐题审计一致性。
+- M3 (`RumiUtility`) 将检索分数、已有后验信心和冷启动不确定性转成归因
+  权重；权重归一化后调用 `update_weighted`，一组选择总共只增加一个有效
+  反馈样本，不再广播完整标签。
+- 反馈管道支持 question-step 延迟、独立 FP/FN 错误、队列到期应用和末尾
+  flush；效用证据按 forgetting rate 衰减到先验，记忆文本本身不被删除。
+- reranking 采用 evidence-confidence gate：冷启动先不覆盖强 lexical match，
+  随反馈增加才允许 utility 影响排序，并提供冷启动 bonus 防止永久饥饿。
+- `LongMemEvalDataset.load` 改为流式解析顶层 JSON 数组，适配无卡 2 GiB
+  容器；所有新路径都有 progress.json 和可复制监控命令。
+
+CPU 门槛产物：36 个测试通过（1 个可选 dense 测试跳过）；5 题固定 BM25
+烟雾运行 `/root/autodl-tmp/RUMI/runs/phase4-fixed-bm25-m0m3-smoke-20260917`
+逐题确认四种方法的 candidate IDs/hash 相同；合成反馈门槛运行
+`/root/autodl-tmp/RUMI/runs/phase4-rumi-cpu-gate-final-v6-20260917`（3 条延迟/噪声
+条件 × 16 seed × M0--M3）。结果显示 outcome-conditioned M3 在 clean 条件的
+效用 MAE 优于旧 M2，但任务成功在 noisy/delayed 条件下没有稳定超过 M2；这
+是机制可运行和部分改善的证据，不能替代真实 benchmark，也不足以宣称普遍
+收益。因此在查看 reader 结果前不启动 GPU 全量。
+
 ### Phase 4：跨 benchmark 泛化
 
 在 Phase 1–3 的模型和超参数冻结后，运行 LoCoMo；若资源和协议稳定，再加入 MemoryAgentBench/LongMemEval-V2。此阶段只报告迁移，不用目标测试集调参。
@@ -165,7 +192,7 @@ Phase 2 结果：`structured_clean` 的 task success 为 M0/M1/M2/M3/M4 = 0.6357
 - M3 及 20-seed 配置已实现（远程 commit `fd911cc`）；扩展运行目录为 `/root/autodl-tmp/RUMI/runs/phase1-static-m3-20260916`，240/240 单元已完成，约 136 秒，CPU-only。
 - M4 `EstimatedNoiseHierarchicalUtility`、先验匹配和非对称噪声配置已实现（远程 commit `dfd282b`）；审计运行目录为 `/root/autodl-tmp/RUMI/runs/phase1-noise-audit-20260916`，480/480 单元已完成，约 310 秒，CPU-only。
 - 已知率 M3 与未知率 M4 的限制和估计偏差均已写入 summary/计划。
-- 当前测试集为 29 个单元测试；BM25、流式 evaluator、跨运行及运行内 paired comparison 均已通过测试。
+- 当前测试集为 36 个单元测试（1 个可选 dense 测试跳过）；BM25、流式数据读取、反馈归因、遗忘/冷启动、跨运行及运行内 paired comparison 均已通过测试。
 - Phase 3 retrieval-only 与 Qwen reader 的 Hash-TFIDF/BM25 全量对照和 paired bootstrap 比较均已完成。
 - dense runner/config 已实现并通过代码级测试；由于当前已切换无卡模式，尚未启动全量 dense retrieval/Qwen 运行。
 - Phase 2 受控多记忆运行已完成：`/root/autodl-tmp/RUMI/runs/phase2-controlled-20260916`，600/600 单元，约 754 秒，CPU-only。

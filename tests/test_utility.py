@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from rumi.utility import (IndependentUtility, HierarchicalUtility,
                           EstimatedNoiseHierarchicalUtility,
-                          NoiseAwareHierarchicalUtility)
+                          NoiseAwareHierarchicalUtility, RumiUtility)
 
 
 def test_independent_conjugacy():
@@ -88,3 +88,28 @@ def test_estimated_noise_rates_are_bounded():
         assert 0 <= fp < 1
         assert 0 <= fn < 1
         assert fp + fn < 1
+
+
+def test_weighted_update_preserves_one_effective_observation():
+    m = IndependentUtility({"a": "g", "b": "g"})
+    m.update_weighted("a", 1, .25)
+    m.update_weighted("b", 1, .75)
+    assert m.counts["a"] == pytest.approx([.25, .25])
+    assert m.counts["b"] == pytest.approx([.75, .75])
+    assert sum(m.counts[key][1] for key in ("a", "b")) == pytest.approx(1.)
+
+
+def test_decay_shrinks_evidence_but_keeps_prior():
+    m = IndependentUtility({"a": "g"})
+    m.update("a", 1)
+    m.decay(.5)
+    assert m.counts["a"] == pytest.approx([.5, .5])
+    assert m.score("a") == pytest.approx(1.5 / 2.5)
+
+
+def test_rumi_utility_accepts_fractional_noisy_credit():
+    m = RumiUtility({"a": "g", "b": "g"}, false_positive=.2,
+                    false_negative=.1)
+    m.update_weighted("a", 1, .4)
+    m.update_weighted("b", 0, .6)
+    assert sum(m.counts[key][1] for key in ("a", "b")) == pytest.approx(1.)

@@ -1,0 +1,27 @@
+data_path: /root/autodl-tmp/Datasets/LongMemEval/longmemeval_s_cleaned.json
+seed: 42
+limit: 100
+progress_every: 1
+n_groups: 8
+retrieval_backend: bert_dense
+dense_model_path: /root/autodl-tmp/RUMI/models/bert-base-uncased
+dense_max_length: 256
+dense_batch_size: 8
+dense_device: cpu
+fixed_candidate_pool: true
+candidate_count: 20
+top_k: 5
+utility_weight: 0.25
+methods: [M0, M1, M2, M3]
+feedback_mode: none
+feedback_noise: 0.0
+feedback_false_positive: 0.0
+feedback_false_negative: 0.0
+feedback_delay_steps: 0
+credit_temperature: 0.5
+credit_utility_mix: 0.5
+forgetting_rate: 0.0
+cold_start_bonus: 0.03
+utility_false_positive: 0.0
+utility_false_negative: 0.0
+answer_mode: retrieval_only
