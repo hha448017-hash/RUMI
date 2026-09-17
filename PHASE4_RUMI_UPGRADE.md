@@ -89,3 +89,8 @@ LongMemEval QA result.
 
 The latest test suite has **38 passed, 1 skipped**. The optimized configuration
 is configs/rumi-cpu-gate-final-v7.yaml.
+
+A post-commit reproducibility rerun using the exact committed tree is stored at
+/root/autodl-tmp/RUMI/runs/phase4-rumi-cpu-gate-final-v7-rerun-20260917. Its
+paired values are identical to the v7 gate above; this rerun is the authoritative
+artifact for the committed implementation.

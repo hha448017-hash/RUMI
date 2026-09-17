@@ -276,3 +276,8 @@ This remains a synthetic mechanism gate, not a LongMemEval QA claim. It now
 passes the CPU entry criterion for frozen GPU validation: first fixed-pool
 BM25 plus Qwen reader, then dense retrieval, then cross-retriever stability.
 No GPU parameter search is planned.
+
+The exact committed tree was rerun at
+/root/autodl-tmp/RUMI/runs/phase4-rumi-cpu-gate-final-v7-rerun-20260917; all paired
+values matched the recorded v7 gate, so this is the reproducibility artifact for
+the frozen CPU implementation.
