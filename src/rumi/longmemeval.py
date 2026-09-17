@@ -220,7 +220,11 @@ class LongMemEvalDataset:
 
     def manifest(self):
         path = Path(self.source_path)
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest_builder = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest_builder.update(chunk)
+        digest = digest_builder.hexdigest()
         return {"path": str(path), "bytes": path.stat().st_size, "sha256": digest,
                 "questions": len(self.examples), "question_types": sorted({x.question_type for x in self.examples}),
                 "normalization": self.diagnostics}

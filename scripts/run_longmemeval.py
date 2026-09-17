@@ -123,6 +123,7 @@ def main():
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=False)
     dataset = LongMemEvalDataset.load(config["data_path"], config.get("limit"))
+    dataset_manifest = dataset.manifest()
     if retrieval_backend == "bert_dense":
         encoder = BertDenseEncoder(
             config["dense_model_path"], config.get("dense_max_length", 256),
@@ -141,6 +142,10 @@ def main():
                              config.get("bm25_b", .75))
                    if retrieval_backend == "bm25" else None)
     ordered_examples = dataset.chronological()
+    # The manifest only needs the file digest and diagnostics. Release the
+    # duplicate references held by ``dataset.examples`` while the runner
+    # processes the chronological list one question at a time.
+    dataset.examples = []
     records_path = out / "records.jsonl"
     progress_path = out / "progress.json"
     run_started = time.time()
@@ -182,6 +187,17 @@ def main():
                 if shared_bm25 is not None:
                     for session in new_sessions:
                         shared_bm25.add(session.session_id, session.text)
+
+            # Retrieval-only BM25 never reads embeddings or memory text after
+            # candidate construction. Dropping these large Python objects is
+            # essential in the 2 GiB no-card container; Qwen mode keeps them.
+            if shared_bm25 is not None and client is None:
+                for method in methods.values():
+                    for memory in method.bank.memories.values():
+                        memory.embedding = []
+                        memory.content = ""
+                    method.bank._matrix = None
+                    method.bank._norms = None
 
             for method in methods.values():
                 if method.utility is not None and config["forgetting_rate"]:
@@ -312,6 +328,10 @@ def main():
                     print(f"PROGRESS questions={completed_questions}/{total_questions} "
                           f"records={completed_records}/{total_records} "
                           f"elapsed={time.time() - run_started:.1f}s", flush=True)
+            # Release the parsed sessions once their chronological turn is
+            # fully ingested; this keeps long CPU retrieval runs bounded.
+            ordered_examples[index] = None
+            example = None
         flushed = {method.name: _flush_feedback(method)
                    for method in methods.values()}
     finally:
@@ -333,8 +353,8 @@ def main():
         limitations.append("BERT mean pooling is a local dense baseline; it is not instruction-tuned retrieval.")
     label_map = {name: method.kind for name, method in methods.items()}
     summary = {
-        "dataset": dataset.manifest(), "config": config,
-        "questions": len(dataset.examples), "methods": {},
+        "dataset": dataset_manifest, "config": config,
+        "questions": dataset_manifest["questions"], "methods": {},
         "method_mapping": label_map, "delayed_feedback_flushed": flushed,
         "limitations": limitations,
     }
@@ -357,7 +377,7 @@ def main():
         }
     (out / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     write_json(out / "summary.json", summary)
-    write_json(out / "dataset_manifest.json", dataset.manifest())
+    write_json(out / "dataset_manifest.json", dataset_manifest)
     write_json(progress_path, {
         "status": "completed", "completed_questions": total_questions,
         "total_questions": total_questions, "completed_records": len(records),

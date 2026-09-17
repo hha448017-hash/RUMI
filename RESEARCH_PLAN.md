@@ -161,6 +161,12 @@ CPU 门槛产物：36 个测试通过（1 个可选 dense 测试跳过）；5 �
 是机制可运行和部分改善的证据，不能替代真实 benchmark，也不足以宣称普遍
 收益。因此在查看 reader 结果前不启动 GPU 全量。
 
+随后在真实 LongMemEval cleaned 数据上完成了无卡 100 题固定 BM25
+retrieval-only 对照：`/root/autodl-tmp/RUMI/runs/phase4-fixed-bm25-m0m3-100-v2-20260917`
+包含 400 条 M0--M3 记录、100/100 个问题 candidate-pool hash 一致，且
+`fixed_candidate_pool=1`。由于没有 reader feedback，四种方法证据召回相同是
+预期的；这一步只验证候选池隔离和内存受限运行的正确性。
+
 ### Phase 4：跨 benchmark 泛化
 
 在 Phase 1–3 的模型和超参数冻结后，运行 LoCoMo；若资源和协议稳定，再加入 MemoryAgentBench/LongMemEval-V2。此阶段只报告迁移，不用目标测试集调参。
