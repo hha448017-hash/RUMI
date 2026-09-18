@@ -40,13 +40,27 @@ def attribution_weights(selected: Iterable[str], candidates,
             or not math.isfinite(float(uniform_mix))
             or not 0 <= float(uniform_mix) <= 1):
         raise ValueError("invalid attribution temperature, bonus, utility mix, or uniform mix")
-    score_by_id = {str(key): float(score) for key, score in candidates}
+    # Retrieval scores are not on a comparable scale across BM25 queries (and
+    # may all exceed one), so using their raw magnitudes makes the support
+    # proxy saturate at the clipping bound and silently turns credit assignment
+    # into uniform broadcast.  Derive a scale-free prior from the deterministic
+    # candidate ordering instead.  This keeps attribution label-free while
+    # preserving the retriever's relative ranking.
+    candidate_items = [(str(key), float(score)) for key, score in candidates]
+    score_by_id = dict(candidate_items)
+    ordered_ids = [key for key, _ in sorted(
+        candidate_items, key=lambda item: (-item[1], item[0]))]
+    denominator = max(1, len(ordered_ids) - 1)
+    rank_prior = {
+        key: 1. - position / denominator
+        for position, key in enumerate(ordered_ids)
+    }
     logits = []
     support = []
     for key in selected:
         if key not in score_by_id:
             raise KeyError(f"Selected memory {key!r} is not in candidate pool")
-        value = score_by_id[key]
+        value = rank_prior[key]
         posterior_mean = .5
         if utility is not None:
             exposure = max(0., float(utility.estimate(key).feedback_count))
@@ -66,7 +80,7 @@ def attribution_weights(selected: Iterable[str], candidates,
         # A bounded expected-support proxy enables leave-one-out attribution
         # once the observed outcome is available. It remains label-free until
         # the caller explicitly passes observed_feedback.
-        support.append(float(np.clip(max(0., score_by_id[key])
+        support.append(float(np.clip(rank_prior[key]
                                     * (.5 + .5 * posterior_mean), .01, .95)))
     logits = np.asarray(logits, dtype=float)
     if not np.all(np.isfinite(logits)):

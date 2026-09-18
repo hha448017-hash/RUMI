@@ -52,3 +52,13 @@ def test_effective_mass_is_weighted_not_broadcast():
                     observed_feedback=0, effective_mass=2.)
     assert utility.counts["a"] == pytest.approx([0., .5])
     assert utility.counts["b"] == pytest.approx([0., 1.5])
+
+def test_bm25_scale_does_not_collapse_credit_to_uniform():
+    utility = IndependentUtility({f"m{i}": "g" for i in range(5)})
+    weights = attribution_weights(
+        [f"m{i}" for i in range(5)],
+        [(f"m{i}", 12.0 - i) for i in range(20)],
+        utility, observed_feedback=0,
+    )
+    assert sum(weights.values()) == pytest.approx(1.)
+    assert weights["m0"] > weights["m1"] > weights["m2"] > weights["m3"] > weights["m4"]
