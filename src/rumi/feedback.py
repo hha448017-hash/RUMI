@@ -46,8 +46,16 @@ def attribution_weights(selected: Iterable[str], candidates,
     # into uniform broadcast.  Derive a scale-free prior from the deterministic
     # candidate ordering instead.  This keeps attribution label-free while
     # preserving the retriever's relative ranking.
-    candidate_items = [(str(key), float(score)) for key, score in candidates]
-    score_by_id = dict(candidate_items)
+    candidate_items = []
+    score_by_id = {}
+    for key, score in candidates:
+        key, score = str(key), float(score)
+        if not math.isfinite(score):
+            raise ValueError("Candidate scores must be finite")
+        if key in score_by_id:
+            raise ValueError(f"Duplicate candidate memory {key!r}")
+        candidate_items.append((key, score))
+        score_by_id[key] = score
     ordered_ids = [key for key, _ in sorted(
         candidate_items, key=lambda item: (-item[1], item[0]))]
     denominator = max(1, len(ordered_ids) - 1)
@@ -121,7 +129,8 @@ def attribution_weights(selected: Iterable[str], candidates,
 
 def corrupt_feedback(label: int, rng, symmetric: float = 0.,
                      false_positive: float | None = None,
-                     false_negative: float | None = None) -> int:
+                     false_negative: float | None = None,
+                     random_value: float | None = None) -> int:
     """Apply symmetric or asymmetric binary observation noise.
 
     ``symmetric`` is retained for compatibility with earlier configs.  When
@@ -138,7 +147,14 @@ def corrupt_feedback(label: int, rng, symmetric: float = 0.,
                 for rate in (false_positive, false_negative))):
         raise ValueError("feedback noise rates must lie in [0, 1]")
     rate = float(false_negative if label else false_positive)
-    return 1 - int(label) if float(rng.random()) < rate else int(label)
+    if random_value is None:
+        if rng is None or not hasattr(rng, "random"):
+            raise ValueError("rng is required when random_value is omitted")
+        random_value = float(rng.random())
+    elif (not math.isfinite(float(random_value))
+          or not 0 <= float(random_value) <= 1):
+        raise ValueError("random_value must lie in [0, 1]")
+    return 1 - int(label) if float(random_value) < rate else int(label)
 
 
 def weighted_update(utility, selected: Iterable[str], weights: Mapping[str, float],
@@ -160,10 +176,25 @@ def weighted_update(utility, selected: Iterable[str], weights: Mapping[str, floa
         raise ValueError("effective_mass must be finite and nonnegative")
     if not selected:
         return
-    total = sum(float(weights.get(key, 0.)) for key in selected)
+    if len(set(selected)) != len(selected):
+        raise ValueError("Selected memory IDs must be unique")
+    normalized_weights = {}
+    for key in selected:
+        value = float(weights.get(key, 0.))
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("Attribution weights must be finite and nonnegative")
+        normalized_weights[key] = value
+    total = sum(normalized_weights.values())
     if not math.isfinite(total) or total <= 0:
         raise ValueError("Attribution weights must have positive finite mass")
     scale = float(effective_mass) / total
-    for key in selected:
-        utility.update_weighted(key, int(observed_feedback),
-                                float(weights.get(key, 0.)) * scale)
+    updates = [
+        (key, int(observed_feedback), normalized_weights[key] * scale)
+        for key in selected
+    ]
+    batch_update = getattr(utility, "update_weighted_batch", None)
+    if callable(batch_update):
+        batch_update(updates)
+    else:
+        for key, label, weight in updates:
+            utility.update_weighted(key, label, weight)

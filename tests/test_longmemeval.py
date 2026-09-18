@@ -1,7 +1,9 @@
 import json
 import pytest
 from rumi.longmemeval import (BM25Index, HashTfidfEncoder, LongMemEvalDataset,
-                              OnlineGrouper, answer_match, parse_benchmark_date)
+                              LongMemSession, OnlineGrouper, add_sessions,
+                              answer_match, new_methods, parse_benchmark_date)
+from rumi.utility import HierarchicalUtility, RumiUtility
 
 
 def fixture(tmp_path):
@@ -62,3 +64,16 @@ def test_bm25_is_online_and_deterministic():
     assert [key for key, _ in index.candidates("missing", 2)] == ["s1", "s2"]
     index.add("s1", "future replacement")
     assert index.candidates("cat", 2)[0][0] == "s1"
+
+def test_m3_noise_aware_flag_selects_requested_utility():
+    methods = new_methods(
+        n_groups=1, method_names=["M3"], false_positive=.2,
+        false_negative=.1, m3_noise_aware=False,
+    )
+    session = LongMemSession(
+        "s1", "2024/01/01 (Mon) 00:00",
+        ({"role": "user", "content": "cat sleeps"},),
+    )
+    add_sessions(methods["M3"], [session], HashTfidfEncoder(64))
+    assert isinstance(methods["M3"].utility, HierarchicalUtility)
+    assert not isinstance(methods["M3"].utility, RumiUtility)

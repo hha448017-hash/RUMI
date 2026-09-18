@@ -62,3 +62,18 @@ def test_bm25_scale_does_not_collapse_credit_to_uniform():
     )
     assert sum(weights.values()) == pytest.approx(1.)
     assert weights["m0"] > weights["m1"] > weights["m2"] > weights["m3"] > weights["m4"]
+
+def test_corrupt_feedback_accepts_shared_random_draw():
+    assert corrupt_feedback(0, None, false_positive=.5, random_value=.1) == 1
+    assert corrupt_feedback(0, None, false_positive=.5, random_value=.9) == 0
+    with pytest.raises(ValueError):
+        corrupt_feedback(0, None, false_positive=.5, random_value=1.1)
+
+def test_feedback_rejects_invalid_candidate_or_credit_values():
+    utility = IndependentUtility({"a": "g", "b": "g"})
+    with pytest.raises(ValueError):
+        attribution_weights(["a"], [("a", np.nan)], utility)
+    with pytest.raises(ValueError):
+        weighted_update(utility, ["a", "b"], {"a": .5, "b": -.5}, 1)
+    with pytest.raises(ValueError):
+        weighted_update(utility, ["a", "a"], {"a": 1.}, 1)

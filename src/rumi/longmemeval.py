@@ -356,7 +356,8 @@ class OnlineMethod:
 
 
 def new_methods(n_groups=8, concentration=12., grid_size=81,
-                method_names=None, false_positive=0., false_negative=0.):
+                method_names=None, false_positive=0., false_negative=0.,
+                m3_noise_aware=True):
     """Create online methods, optionally using the explicit M0--M3 labels.
 
     Defaults intentionally preserve the original three-method runs.  A new
@@ -375,7 +376,8 @@ def new_methods(n_groups=8, concentration=12., grid_size=81,
         raise ValueError("Method labels must be unique")
     params = {"concentration": concentration, "grid_size": grid_size,
               "false_positive": float(false_positive),
-              "false_negative": float(false_negative)}
+              "false_negative": float(false_negative),
+              "m3_noise_aware": bool(m3_noise_aware)}
     return {
         label: OnlineMethod(label, MemoryBank(), OnlineGrouper(n_groups),
                             None, set(), aliases.get(label, label), dict(params))
@@ -415,7 +417,19 @@ def add_sessions(method: OnlineMethod, sessions: Iterable[LongMemSession], encod
     elif method.kind == "rumi":
         params = method.utility_params or {}
         if method.utility is None:
-            method.utility = RumiUtility(groups, **params)
+            common = {
+                "concentration": params.get("concentration", 12.),
+                "grid_size": params.get("grid_size", 81),
+            }
+            if params.get("m3_noise_aware", True):
+                method.utility = RumiUtility(
+                    groups,
+                    false_positive=params.get("false_positive", 0.),
+                    false_negative=params.get("false_negative", 0.),
+                    **common,
+                )
+            else:
+                method.utility = HierarchicalUtility(groups, **common)
         else:
             for key, group in groups.items():
                 method.utility.register(key, group)

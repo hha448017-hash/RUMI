@@ -128,6 +128,14 @@ def _validate_config(config):
     m3_bonus = float(config.get("m3_cold_start_bonus", bonus))
     if not np.isfinite(m3_bonus) or m3_bonus < 0:
         raise ValueError("m3_cold_start_bonus must be nonnegative")
+    utility_fp = float(config.get("utility_false_positive", 0.))
+    utility_fn = float(config.get("utility_false_negative", 0.))
+    if (not all(np.isfinite(value) and 0 <= value <= 1
+                for value in (utility_fp, utility_fn))
+            or utility_fp + utility_fn >= 1):
+        raise ValueError(
+            "utility noise rates must lie in [0, 1] and sum to less than one"
+        )
     config["feedback_delay_steps"] = delay
     config["feedback_false_positive"] = fp
     config["feedback_false_negative"] = fn
@@ -140,6 +148,9 @@ def _validate_config(config):
     config["positive_credit_mass"] = positive_mass
     config["m3_utility_weight"] = m3_weight
     config["m3_cold_start_bonus"] = m3_bonus
+    config["utility_false_positive"] = utility_fp
+    config["utility_false_negative"] = utility_fn
+    config["m3_noise_aware"] = bool(config.get("m3_noise_aware", True))
     config["fixed_candidate_pool"] = bool(
         config.get("fixed_candidate_pool", retrieval_backend == "bm25"))
     return retrieval_backend, progress_every
@@ -171,7 +182,8 @@ def main():
         config["n_groups"], config.get("utility_concentration", 12.),
         config.get("utility_grid_size", 81), requested_methods,
         config.get("utility_false_positive", 0.),
-        config.get("utility_false_negative", 0.))
+        config.get("utility_false_negative", 0.),
+        config.get("m3_noise_aware", True))
     # Intentionally one append-only index, not one index per method.
     shared_bm25 = (BM25Index(config.get("bm25_k1", 1.2),
                              config.get("bm25_b", .75))
@@ -213,6 +225,7 @@ def main():
     random.seed(config["seed"])
     rng = np.random.default_rng(config["seed"])
     records = []
+    feedback_applied_total = {name: 0 for name in methods}
     records_handle = records_path.open("w", encoding="utf-8")
     try:
         for index, example in enumerate(ordered_examples):
@@ -234,10 +247,13 @@ def main():
                     method.bank._matrix = None
                     method.bank._norms = None
 
+            applied_before_query = {}
             for method in methods.values():
                 if method.utility is not None and config["forgetting_rate"]:
                     method.utility.decay(1. - config["forgetting_rate"])
-                _apply_due_feedback(method, index)
+                applied = _apply_due_feedback(method, index)
+                applied_before_query[method.name] = applied
+                feedback_applied_total[method.name] += applied
 
             query = encoder.encode([example.question])[0]
             candidate_count = min(config["candidate_count"],
@@ -250,6 +266,14 @@ def main():
                 first_method = next(iter(methods.values()))
                 candidates = first_method.bank.candidates(query, candidate_count)
             pool_hash = _candidate_pool_hash(candidates)
+            # Use a common random number for the feedback channel across M0--M3
+            # on this question.  Otherwise the shared RNG gives each method a
+            # different noise draw, adding avoidable paired-comparison variance.
+            feedback_draw = (
+                float(rng.random())
+                if client and config["feedback_mode"] == "answer_match"
+                else None
+            )
 
             for method in methods.values():
                 if shared_bm25 is None and not config["fixed_candidate_pool"]:
@@ -287,6 +311,7 @@ def main():
                 credit = {}
                 scheduled = False
                 applied_now = 0
+                applied_before = applied_before_query.get(method.name, 0)
                 if client:
                     context = [{"id": key, "content": method.bank.memories[key].content}
                                for key in selected]
@@ -303,7 +328,8 @@ def main():
                         observed = corrupt_feedback(
                             int(correct), rng, config.get("feedback_noise", 0.),
                             config["feedback_false_positive"],
-                            config["feedback_false_negative"])
+                            config["feedback_false_negative"],
+                            random_value=feedback_draw)
                         credit = attribution_weights(
                             selected, candidates_for_method, method.utility,
                             config["credit_temperature"],
@@ -325,6 +351,7 @@ def main():
                         scheduled = True
                         if config["feedback_delay_steps"] == 0:
                             applied_now = _apply_due_feedback(method, index)
+                            feedback_applied_total[method.name] += applied_now
                 after = ({key: method.utility.score(key) for key in selected}
                          if method.utility else {})
                 row = {
@@ -360,6 +387,7 @@ def main():
                          else config["positive_credit_mass"])
                         if observed is not None else None),
                     "feedback_applied_now": applied_now,
+                    "feedback_applied_before_query": applied_before,
                     "feedback_delay_steps": config["feedback_delay_steps"],
                     "pending_feedback_count": len(method.pending_feedback),
                     "answer_correct": correct, "response": response,
@@ -390,6 +418,8 @@ def main():
             example = None
         flushed = {method.name: _flush_feedback(method)
                    for method in methods.values()}
+        for name, count in flushed.items():
+            feedback_applied_total[name] += count
     finally:
         records_handle.close()
 
@@ -430,6 +460,7 @@ def main():
             "answer_accuracy": avg("answer_correct"),
             "feedback_scheduled": int(sum(r["feedback_scheduled"] for r in subset)),
             "feedback_applied_now": int(sum(r["feedback_applied_now"] for r in subset)),
+            "feedback_applied_total": int(feedback_applied_total[name]),
         }
     (out / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     write_json(out / "summary.json", summary)

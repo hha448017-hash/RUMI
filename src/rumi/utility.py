@@ -74,6 +74,17 @@ class UtilityState(ABC):
         self.counts[memory_id][0] += weight * float(observed_feedback)
         self.counts[memory_id][1] += weight
 
+    def update_weighted_batch(self, updates):
+        """Apply several weighted observations through the normal update API.
+
+        Subclasses with coupled/noisy posteriors may override this to compute
+        all latent responsibilities from the same pre-update state.  The base
+        implementation preserves the historical behavior for independent and
+        ordinary hierarchical utilities.
+        """
+        for memory_id, observed_feedback, weight in updates:
+            self.update_weighted(memory_id, observed_feedback, weight)
+
     def decay(self, factor):
         """Forget old evidence by shrinking effective counts toward the prior.
 
@@ -322,3 +333,30 @@ class RumiUtility(NoiseAwareHierarchicalUtility):
                  false_positive=0., false_negative=0.):
         super().__init__(groups, concentration, grid_size,
                          false_positive, false_negative)
+
+
+    def update_weighted_batch(self, updates):
+        """Apply a selected-set update from one shared pre-update posterior.
+
+        Hierarchical group evidence couples memories: updating the first item
+        can otherwise change the latent-noise correction for the next item,
+        making the result depend on selected-list order.  RUMI's fractional
+        credit is a single batch observation, so compute every latent success
+        probability before mutating any count and then commit all increments.
+        """
+        prepared = []
+        for memory_id, observed_feedback, weight in updates:
+            if memory_id not in self.groups:
+                raise KeyError(memory_id)
+            self._validate_feedback(observed_feedback)
+            weight = self._validate_weight(weight)
+            if weight == 0:
+                continue
+            p = min(max(self.score(memory_id), 1e-8), 1. - 1e-8)
+            latent = self._latent_probability(p, observed_feedback)
+            prepared.append((memory_id, observed_feedback, weight, latent))
+        for memory_id, _observed_feedback, weight, latent in prepared:
+            self.counts[memory_id][0] += weight * latent
+            self.counts[memory_id][1] += weight
+        for memory_id, _observed_feedback, _weight, _latent in prepared:
+            self.cache.pop(self.groups[memory_id], None)

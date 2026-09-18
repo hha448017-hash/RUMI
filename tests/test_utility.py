@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from rumi.feedback import weighted_update
 from rumi.utility import (IndependentUtility, HierarchicalUtility,
                           EstimatedNoiseHierarchicalUtility,
                           NoiseAwareHierarchicalUtility, RumiUtility)
@@ -113,3 +114,14 @@ def test_rumi_utility_accepts_fractional_noisy_credit():
     m.update_weighted("a", 1, .4)
     m.update_weighted("b", 0, .6)
     assert sum(m.counts[key][1] for key in ("a", "b")) == pytest.approx(1.)
+
+def test_rumi_batch_credit_is_order_invariant():
+    groups = {"a": "g", "b": "g", "c": "g"}
+    first = RumiUtility(groups, false_positive=.2, false_negative=.1)
+    second = RumiUtility(groups, false_positive=.2, false_negative=.1)
+    weights = {"a": .2, "b": .3, "c": .5}
+    weighted_update(first, ["a", "b", "c"], weights, observed_feedback=1)
+    weighted_update(second, ["c", "b", "a"], weights, observed_feedback=1)
+    for key in groups:
+        assert first.counts[key] == pytest.approx(second.counts[key])
+        assert first.score(key) == pytest.approx(second.score(key))
