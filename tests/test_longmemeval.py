@@ -82,7 +82,8 @@ def test_m3_noise_aware_flag_selects_requested_utility():
 def test_qwen_config_is_validated_before_model_load():
     config = {
         "answer_mode": "qwen", "feedback_mode": "none",
-        "qwen_backend": "transformers", "top_k": 1,
+        "qwen_backend": "transformers", "qwen_model": "Qwen3-14B",
+        "seed": 42, "thinking": False, "top_k": 1,
         "candidate_count": 1, "max_tokens": 64,
         "max_input_tokens": 2048, "temperature": 0.0, "top_p": 1.0,
     }
@@ -95,5 +96,9 @@ def test_qwen_config_is_validated_before_model_load():
         _validate_config(bad)
     bad = dict(config)
     bad["max_input_tokens"] = 0
+    with pytest.raises(ValueError):
+        _validate_config(bad)
+    bad = dict(config)
+    del bad["seed"]
     with pytest.raises(ValueError):
         _validate_config(bad)

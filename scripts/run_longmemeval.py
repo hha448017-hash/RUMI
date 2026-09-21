@@ -84,6 +84,12 @@ def _validate_config(config):
             "none", "answer_match"):
         raise ValueError("qwen mode requires feedback_mode=answer_match or none")
     if config["answer_mode"] == "qwen":
+        required_qwen = ("qwen_model", "seed", "thinking")
+        missing_qwen = [key for key in required_qwen if key not in config]
+        if missing_qwen:
+            raise ValueError(
+                "Missing Qwen config fields: " + ", ".join(missing_qwen)
+            )
         qwen_backend = config.get("qwen_backend", "vllm")
         if qwen_backend not in ("vllm", "transformers"):
             raise ValueError("qwen_backend must be vllm or transformers")
