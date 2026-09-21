@@ -83,6 +83,24 @@ def _validate_config(config):
     if config["answer_mode"] == "qwen" and config["feedback_mode"] not in (
             "none", "answer_match"):
         raise ValueError("qwen mode requires feedback_mode=answer_match or none")
+    if config["answer_mode"] == "qwen":
+        qwen_backend = config.get("qwen_backend", "vllm")
+        if qwen_backend not in ("vllm", "transformers"):
+            raise ValueError("qwen_backend must be vllm or transformers")
+        max_tokens = int(config.get("max_tokens", 256))
+        max_input_tokens = int(config.get("max_input_tokens", 16000))
+        temperature = float(config.get("temperature", .6))
+        top_p = float(config.get("top_p", .95))
+        if max_tokens < 1 or max_input_tokens < 8:
+            raise ValueError("Qwen token limits must be positive")
+        if (not np.isfinite(temperature) or temperature < 0
+                or not np.isfinite(top_p) or not 0 < top_p <= 1):
+            raise ValueError("Invalid Qwen temperature or top_p")
+        config["qwen_backend"] = qwen_backend
+        config["max_tokens"] = max_tokens
+        config["max_input_tokens"] = max_input_tokens
+        config["temperature"] = temperature
+        config["top_p"] = top_p
     if not 1 <= config["top_k"] <= config["candidate_count"]:
         raise ValueError("Require 1 <= top_k <= candidate_count")
     if config["feedback_mode"] == "answer_match" and config["answer_mode"] != "qwen":
@@ -213,7 +231,9 @@ def main():
             "served_model_name": config["qwen_model"],
             "model_path": config.get("qwen_model_path", "/root/autodl-tmp/Qwen3-14B"),
             "temperature": config["temperature"], "top_p": config["top_p"],
-            "max_tokens": config["max_tokens"], "seed": config["seed"],
+            "max_tokens": config["max_tokens"],
+            "max_input_tokens": config["max_input_tokens"],
+            "seed": config["seed"],
             "thinking": config["thinking"], "tools": [], "tool_choice": "none",
             "timeout_seconds": 300,
         }

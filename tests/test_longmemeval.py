@@ -4,6 +4,7 @@ from rumi.longmemeval import (BM25Index, HashTfidfEncoder, LongMemEvalDataset,
                               LongMemSession, OnlineGrouper, add_sessions,
                               answer_match, new_methods, parse_benchmark_date)
 from rumi.utility import HierarchicalUtility, RumiUtility
+from scripts.run_longmemeval import _validate_config
 
 
 def fixture(tmp_path):
@@ -77,3 +78,22 @@ def test_m3_noise_aware_flag_selects_requested_utility():
     add_sessions(methods["M3"], [session], HashTfidfEncoder(64))
     assert isinstance(methods["M3"].utility, HierarchicalUtility)
     assert not isinstance(methods["M3"].utility, RumiUtility)
+
+def test_qwen_config_is_validated_before_model_load():
+    config = {
+        "answer_mode": "qwen", "feedback_mode": "none",
+        "qwen_backend": "transformers", "top_k": 1,
+        "candidate_count": 1, "max_tokens": 64,
+        "max_input_tokens": 2048, "temperature": 0.0, "top_p": 1.0,
+    }
+    _validate_config(config)
+    assert config["max_input_tokens"] == 2048
+    assert config["max_tokens"] == 64
+    bad = dict(config)
+    bad["qwen_backend"] = "typo"
+    with pytest.raises(ValueError):
+        _validate_config(bad)
+    bad = dict(config)
+    bad["max_input_tokens"] = 0
+    with pytest.raises(ValueError):
+        _validate_config(bad)
