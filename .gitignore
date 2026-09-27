@@ -1,9 +1,14 @@
 .venv/
+.venv-llm/
 __pycache__/
 *.egg-info/
 .pytest_cache/
 models/
 runs/
 *.pyc
+*.log
+*.tar.gz
 .env
 artifacts/
+docs/archive/legacy_paper_work/
+configs/archive/

@@ -1,0 +1,6 @@
+{
+  "status": "blocked",
+  "reason": "No independent significant CPU improvement accepted; per-question versus merged-history protocol unresolved.",
+  "required": ["full CPU integration tests", "frozen held-out seed evaluation with practical effect and uncertainty", "real-data protocol review", "source-bound acceptance report"],
+  "note": "Do not manually set passed to bypass a failed gate. Synthetic improvement alone is not an LLM accuracy guarantee."
+}

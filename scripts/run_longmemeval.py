@@ -1,10 +1,12 @@
 """Chronological LongMemEval-S runner with controlled RUMI feedback.
 
 The runner keeps retrieval and memory-utility evaluation separate. In BM25
-mode one shared, append-only index produces one candidate pool per question;
+mode one shared index produces one candidate pool per question;
 all methods then rerank exactly that pool. Feedback is queued, optionally
 corrupted, and split fractionally across selected memories before utility
-updates are applied.
+updates are applied. The default resets histories and utility states for each
+independent question; legacy_union explicitly reproduces the merged-history
+variant and must not be called the standard LongMemEval protocol.
 """
 import argparse
 import hashlib
@@ -50,6 +52,54 @@ def _effective_utility_weight(config, method):
     return weight
 
 
+def _presentation_policy(config, kind):
+    """Legacy global setting remains global; an explicit M3 flag overrides it."""
+    if kind == "similarity":
+        return False
+    return config["m3_preserve_selected_order"] if kind == "rumi" else config[
+        "rank_fusion_preserve_selected_order"]
+
+
+def _require_gpu_acceptance(config=None):
+    """Fail closed until an audited CPU/real-data acceptance is available."""
+    path = Path(__file__).resolve().parents[1] / "configs" / "gpu_acceptance.json"
+    record = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if record.get("status") != "passed":
+        raise RuntimeError("GPU experiments blocked: CPU acceptance and real-data protocol review have not passed.")
+    root = path.parents[1]
+    actual = {str(p.relative_to(root)).replace("\\", "/"): hashlib.sha256(p.read_bytes()).hexdigest()
+              for folder in ("src", "scripts") for p in sorted((root / folder).rglob("*.py"))}
+    if (not record.get("sources") or actual != record["sources"]
+            or record.get("config") != config
+            or record.get("real_data_protocol_review_passed") is not True):
+        raise RuntimeError("GPU experiments blocked: acceptance does not match current source/config/protocol.")
+
+
+def _make_methods(config):
+    return new_methods(
+        config["n_groups"], config.get("utility_concentration", 12.),
+        config.get("utility_grid_size", 81), config.get("methods", config.get("method_names")),
+        config.get("utility_false_positive", 0.), config.get("utility_false_negative", 0.),
+        config.get("m3_noise_aware", True))
+
+
+def _reader_messages(example, method, selected, version):
+    if version == "legacy_ids_v0":
+        memories = [{"id": key, "content": method.bank.memories[key].content} for key in selected]
+        payload = {"question": example.question, "memories": memories}
+    else:
+        # Raw benchmark IDs include prefixes such as 'answer_'. They must not
+        # tell the reader which source the benchmark considers evidence.
+        dates = {session.session_id: session.date for session in example.sessions}
+        memories = [{"id": f"memory_{i+1}", "date": dates.get(key),
+                     "content": method.bank.memories[key].content} for i, key in enumerate(selected)]
+        payload = {"question": example.question, "question_date": example.question_date,
+                   "memories": memories}
+    return [{"role": "system", "content":
+             "Answer using retrieved memory. If evidence is missing, say you do not know."},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+
+
 def _apply_due_feedback(method, step):
     """Apply all feedback events whose delay has elapsed; return event count."""
     due, pending = [], []
@@ -76,6 +126,38 @@ def _flush_feedback(method):
 
 
 def _validate_config(config):
+    config.setdefault("history_scope", "per_question")
+    config.setdefault("reader_prompt_version", "dated_anonymous_v1")
+    if config["reader_prompt_version"] not in ("legacy_ids_v0", "dated_anonymous_v1"):
+        raise ValueError("Unknown reader_prompt_version")
+    config.setdefault("input_overflow_policy", "error")
+    if config["input_overflow_policy"] not in ("error", "truncate"):
+        raise ValueError("input_overflow_policy must be error or truncate")
+    if config["history_scope"] not in ("per_question", "legacy_union"):
+        raise ValueError("history_scope must be per_question or legacy_union")
+    for key in ("top_k", "candidate_count", "n_groups", "embedding_features",
+                "utility_grid_size", "progress_every", "feedback_delay_steps",
+                "max_tokens", "max_input_tokens", "seed", "limit"):
+        if key not in config or (key == "limit" and config[key] is None):
+            continue
+        value = config[key]
+        lower = 0 if key in ("seed", "feedback_delay_steps") else 1
+        if isinstance(value, bool) or not isinstance(value, int) or value < lower:
+            raise ValueError(f"{key} must be an integer >= {lower}")
+    for key in ("utility_weight", "utility_concentration", "bm25_k1", "bm25_b"):
+        if key in config and (not np.isfinite(float(config[key])) or float(config[key]) < 0):
+            raise ValueError(f"{key} must be finite and nonnegative")
+    if float(config.get("utility_concentration", 12.)) <= 0:
+        raise ValueError("utility_concentration must be positive")
+    if int(config.get("utility_grid_size", 81)) < 11:
+        raise ValueError("utility_grid_size must be >= 11")
+    if not 0 <= float(config.get("bm25_b", .75)) <= 1:
+        raise ValueError("bm25_b must lie in [0, 1]")
+    for key in ("rank_fusion_preserve_selected_order", "m3_preserve_selected_order",
+                "m3_noise_aware", "fixed_candidate_pool", "rank_fusion",
+                "m3_reliability_weighting", "thinking"):
+        if key in config and not isinstance(config[key], bool):
+            raise ValueError(f"{key} must be a YAML boolean, not a string or number")
     if config["answer_mode"] not in ("retrieval_only", "qwen"):
         raise ValueError("answer_mode must be retrieval_only or qwen")
     if config["feedback_mode"] not in ("none", "answer_match"):
@@ -149,6 +231,9 @@ def _validate_config(config):
                                  config.get("utility_weight", 0.)))
     if not np.isfinite(m3_weight) or m3_weight < 0:
         raise ValueError("m3_utility_weight must be nonnegative")
+    rank_fusion_margin = float(config.get("rank_fusion_margin", 0.))
+    if not np.isfinite(rank_fusion_margin) or rank_fusion_margin < 0:
+        raise ValueError("rank_fusion_margin must be finite and nonnegative")
     m3_bonus = float(config.get("m3_cold_start_bonus", bonus))
     if not np.isfinite(m3_bonus) or m3_bonus < 0:
         raise ValueError("m3_cold_start_bonus must be nonnegative")
@@ -171,6 +256,12 @@ def _validate_config(config):
     config["negative_credit_mass"] = negative_mass
     config["positive_credit_mass"] = positive_mass
     config["m3_utility_weight"] = m3_weight
+    config["rank_fusion_margin"] = rank_fusion_margin
+    config["rank_fusion_preserve_selected_order"] = bool(
+        config.get("rank_fusion_preserve_selected_order", False))
+    config["m3_preserve_selected_order"] = bool(
+        config.get("m3_preserve_selected_order",
+                   config["rank_fusion_preserve_selected_order"]))
     config["m3_cold_start_bonus"] = m3_bonus
     config["utility_false_positive"] = utility_fp
     config["utility_false_negative"] = utility_fn
@@ -190,8 +281,12 @@ def main():
     if args.limit is not None:
         config["limit"] = args.limit
     retrieval_backend, progress_every = _validate_config(config)
+    if (config["answer_mode"] == "qwen"
+            or (retrieval_backend == "bert_dense" and config.get("dense_device") != "cpu")):
+        _require_gpu_acceptance(config)
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=False)
+    write_json(out / "config.json", config)
     dataset = LongMemEvalDataset.load(config["data_path"], config.get("limit"))
     dataset_manifest = dataset.manifest()
     if retrieval_backend == "bert_dense":
@@ -201,13 +296,7 @@ def main():
     else:
         encoder = HashTfidfEncoder(config["embedding_features"])
 
-    requested_methods = config.get("methods", config.get("method_names"))
-    methods = new_methods(
-        config["n_groups"], config.get("utility_concentration", 12.),
-        config.get("utility_grid_size", 81), requested_methods,
-        config.get("utility_false_positive", 0.),
-        config.get("utility_false_negative", 0.),
-        config.get("m3_noise_aware", True))
+    methods = _make_methods(config)
     # Intentionally one append-only index, not one index per method.
     shared_bm25 = (BM25Index(config.get("bm25_k1", 1.2),
                              config.get("bm25_b", .75))
@@ -239,25 +328,49 @@ def main():
             "temperature": config["temperature"], "top_p": config["top_p"],
             "max_tokens": config["max_tokens"],
             "max_input_tokens": config["max_input_tokens"],
+            "input_overflow_policy": config["input_overflow_policy"],
             "seed": config["seed"],
             "thinking": config["thinking"], "tools": [], "tool_choice": "none",
             "timeout_seconds": 300,
         }
         backend = config.get("qwen_backend", "vllm")
-        client = (TransformersQwenClient(qwen_config)
-                  if backend == "transformers" else QwenClient(qwen_config))
-        client.health()
+        try:
+            client = (TransformersQwenClient(qwen_config)
+                      if backend == "transformers" else QwenClient(qwen_config))
+            client.health()
+        except Exception as exc:
+            write_json(progress_path, {"status": "failed", "stage": "reader_initialization",
+                                      "error_type": type(exc).__name__, "error": str(exc),
+                                      "completed_records": 0, "total_records": total_records})
+            raise
 
     random.seed(config["seed"])
     rng = np.random.default_rng(config["seed"])
     records = []
     feedback_applied_total = {name: 0 for name in methods}
+    flushed_at_boundaries = {name: 0 for name in methods}
     records_handle = records_path.open("w", encoding="utf-8")
     try:
         for index, example in enumerate(ordered_examples):
+            if index and config["history_scope"] == "per_question":
+                # Each benchmark question has its own history, not a new turn
+                # of the same user. Feedback must not cross question boundaries.
+                for name, method in methods.items():
+                    flushed_at_boundaries[name] += _flush_feedback(method)
+                methods = _make_methods(config)
+                if shared_bm25 is not None:
+                    shared_bm25 = BM25Index(config.get("bm25_k1", 1.2), config.get("bm25_b", .75))
             # Chronological ingestion. BM25 receives each session exactly once.
+            # Retrieval/group embeddings are method-independent. Encode once,
+            # while keeping all mutable banks and utility states independent.
+            first_seen = set(next(iter(methods.values())).memories_seen)
+            new_rows = [s for s in example.sessions if s.session_id not in first_seen]
+            vectors = encoder.encode([s.text for s in new_rows]) if new_rows else []
+            vectors_by_id = {s.session_id: v for s, v in zip(new_rows, vectors)}
             for method in methods.values():
-                new_sessions = add_sessions(method, example.sessions, encoder)
+                if method.memories_seen != first_seen:
+                    raise RuntimeError("Method memory banks diverged before shared encoding")
+                new_sessions = add_sessions(method, example.sessions, encoder, vectors_by_id)
                 if shared_bm25 is not None:
                     for session in new_sessions:
                         shared_bm25.add(session.session_id, session.text)
@@ -302,6 +415,7 @@ def main():
             )
 
             for method in methods.values():
+                preserve_selected_order = _presentation_policy(config, method.kind)
                 if shared_bm25 is None and not config["fixed_candidate_pool"]:
                     candidates_for_method = method.bank.candidates(query,
                                                                     candidate_count)
@@ -324,11 +438,14 @@ def main():
                     selected = method.bank.select_from_candidates(
                         candidates_for_method, top_k, method.utility,
                         utility_weight, cold_start_bonus,
-                        bool(config.get("rank_fusion", False)))
+                        bool(config.get("rank_fusion", False)),
+                        config["rank_fusion_margin"],
+                        preserve_selected_order)
                     ranked_ids = method.bank.rank_from_candidates(
                         candidates_for_method, method.utility,
                         utility_weight, cold_start_bonus,
-                        bool(config.get("rank_fusion", False)))
+                        bool(config.get("rank_fusion", False)),
+                        config["rank_fusion_margin"])
 
                 evidence_hit = len(set(selected) & example.answer_session_ids)
                 response = None
@@ -338,16 +455,11 @@ def main():
                 scheduled = False
                 applied_now = 0
                 applied_before = applied_before_query.get(method.name, 0)
+                reader_usage = None
                 if client:
-                    context = [{"id": key, "content": method.bank.memories[key].content}
-                               for key in selected]
-                    result = client.chat([
-                        {"role": "system", "content":
-                         "Answer using retrieved memory. If evidence is missing, say you do not know."},
-                        {"role": "user", "content": json.dumps(
-                            {"question": example.question, "memories": context},
-                            ensure_ascii=False)},
-                    ])
+                    result = client.chat(_reader_messages(
+                        example, method, selected, config["reader_prompt_version"]))
+                    reader_usage = result.get("usage")
                     response = result["choices"][0]["message"].get("content", "") or ""
                     correct = answer_match(response, example.answer)
                     if config["feedback_mode"] == "answer_match":
@@ -386,14 +498,23 @@ def main():
                     "question_date": example.question_date,
                     "method": method.name, "method_kind": method.kind,
                     "retrieval_backend": retrieval_backend,
-                    "fixed_candidate_pool": int(shared_bm25 is not None and
+                    "fixed_candidate_pool": int(shared_bm25 is not None or
                                                  config["fixed_candidate_pool"]),
                     "candidate_pool_hash": pool_hash if shared_bm25 is not None else (
                         pool_hash if config["fixed_candidate_pool"] else None),
                     "memory_bank_size": len(method.bank.memories),
                     "candidate_count": len(candidates_for_method),
                     "candidate_ids": [key for key, _ in candidates_for_method],
+                    "candidate_scores": [float(score) for _, score in candidates_for_method],
                     "ranked_ids": ranked_ids, "selected_ids": selected,
+                    "selection_changed": int(set(selected) != set(
+                        key for key, _ in candidates_for_method[:len(selected)])),
+                    "order_only_changed": int(set(selected) == set(
+                        key for key, _ in candidates_for_method[:len(selected)])
+                        and selected != [key for key, _ in candidates_for_method[:len(selected)]]),
+                    "history_scope": config["history_scope"],
+                    "selected_outside_question_history": sorted(set(selected) -
+                        {session.session_id for session in example.sessions}),
                     "evidence_session_ids": sorted(example.answer_session_ids),
                     "evidence_hit_count": evidence_hit,
                     "evidence_recall_at_k": evidence_hit / max(1, len(example.answer_session_ids)),
@@ -402,6 +523,9 @@ def main():
                         and selected != [key for key, _ in
                                          candidates_for_method[:len(selected)]]),
                     "rank_fusion": int(bool(config.get("rank_fusion", False))),
+                    "rank_fusion_margin": config["rank_fusion_margin"],
+                    "rank_fusion_preserve_selected_order": int(
+                        preserve_selected_order),
                     "utility_before": before, "utility_after": after,
                     "credit_weights": credit,
                     "feedback_available": int(observed is not None),
@@ -417,6 +541,8 @@ def main():
                     "feedback_delay_steps": config["feedback_delay_steps"],
                     "pending_feedback_count": len(method.pending_feedback),
                     "answer_correct": correct, "response": response,
+                    "reader_prompt_version": config["reader_prompt_version"],
+                    "reader_usage": reader_usage,
                 }
                 records.append(row)
                 records_handle.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -442,16 +568,24 @@ def main():
             # fully ingested; this keeps long CPU retrieval runs bounded.
             ordered_examples[index] = None
             example = None
-        flushed = {method.name: _flush_feedback(method)
+        flushed = {method.name: _flush_feedback(method) + flushed_at_boundaries[method.name]
                    for method in methods.values()}
         for name, count in flushed.items():
             feedback_applied_total[name] += count
+    except Exception as exc:
+        write_json(progress_path, {"status": "failed", "error_type": type(exc).__name__,
+                                  "error": str(exc), "completed_records": len(records),
+                                  "total_records": total_records})
+        raise
     finally:
         records_handle.close()
 
     limitations = [
         "Evidence labels are evaluation-only and never enter utility updates.",
-        "BM25 uses one shared append-only candidate pool per question for all methods.",
+        ("History scope is legacy_union: this is NOT the standard per-question LongMemEval protocol."
+         if config["history_scope"] == "legacy_union" else
+         "Histories and utility states reset per question. One question per history cannot test within-user online utility learning."),
+        "BM25 uses one shared candidate pool per question for all methods; history scope is explicit.",
         "Credit weights are retrieval-time responsibilities and sum to one; a task label is not broadcast as a full observation.",
         "Delayed and corrupted feedback are explicit configurable channel assumptions.",
         "Forgetting decays utility evidence toward the prior; it does not delete memory text.",

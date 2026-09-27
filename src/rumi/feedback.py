@@ -29,6 +29,8 @@ def attribution_weights(selected: Iterable[str], candidates,
     uniform allocation.
     """
     selected = [str(key) for key in selected]
+    if len(selected) != len(set(selected)):
+        raise ValueError("Selected memories must be unique")
     if not selected:
         return {}
     if (observed_feedback not in (None, 0, 1)):
@@ -98,8 +100,9 @@ def attribution_weights(selected: Iterable[str], candidates,
         if observed_feedback == 1:
             # Probability that item i was the unique supporting item under
             # the independent-support approximation.
-            raw = q * np.asarray([np.prod(np.delete(1. - q, i))
-                                  for i in range(len(q))])
+            # The shared product(prod(1-q)) cancels during normalization.
+            # Odds give the same responsibilities in O(k), without underflow.
+            raw = q / (1. - q)
         else:
             # A failed high-support item is more diagnostic than a low-support
             # distractor, so negative feedback is also responsibility weighted.
@@ -120,6 +123,8 @@ def attribution_weights(selected: Iterable[str], candidates,
     # nearly all of a delayed/noisy task label to one memory.  It preserves the
     # non-broadcasting property (one unit of total mass) while retaining a
     # minimum exploration/update path for co-selected memories.
+    weights = weights / total
+    total = 1.
     if uniform_mix:
         weights = ((1. - float(uniform_mix)) * weights
                    + float(uniform_mix) / len(selected))
@@ -159,12 +164,12 @@ def corrupt_feedback(label: int, rng, symmetric: float = 0.,
 
 def weighted_update(utility, selected: Iterable[str], weights: Mapping[str, float],
                     observed_feedback: int, effective_mass: float = 1.):
-    """Apply a calibrated effective observation mass across selected memories.
+    """Apply a heuristic effective observation mass across selected memories.
 
-    Positive set-level feedback normally carries one unit of causal credit. A
-    negative OR-outcome can carry more distributed evidence because every
-    selected item is implicated, while the weights remain unequal and never
-    broadcast an identical update.
+    Mass is a hyperparameter, not identified causal credit or a calibrated
+    likelihood. All selected items still receive the same binary label with
+    different weights; do not confuse fractional weighting with item-level
+    supervision. Experimental set-likelihood inference lives in set_utility.
     """
     if utility is None:
         return

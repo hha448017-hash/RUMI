@@ -48,26 +48,42 @@ class MemoryBank:
         return [(self._ids[int(i)], float(scores[int(i)])) for i in order]
 
     def select_from_candidates(self, candidates, top_k, utility=None, weight=0.,
-                               cold_start_bonus=0., rank_fusion=False):
+                               cold_start_bonus=0., rank_fusion=False,
+                               rank_fusion_margin=0.,
+                               preserve_selected_order=False):
         if (not 1 <= top_k <= len(candidates) or not np.isfinite(weight)
                 or weight < 0 or not np.isfinite(cold_start_bonus)
-                or cold_start_bonus < 0):
+                or cold_start_bonus < 0 or not np.isfinite(rank_fusion_margin)
+                or rank_fusion_margin < 0):
             raise ValueError("Invalid top_k, utility weight, or cold-start bonus")
         ranked = self.rank_from_candidates(candidates, utility, weight,
-                                           cold_start_bonus, rank_fusion)
-        for key in ranked[:top_k]:
+                                           cold_start_bonus, rank_fusion,
+                                           rank_fusion_margin)
+        selected = ranked[:top_k]
+        if preserve_selected_order:
+            selected_set = set(selected)
+            selected = [key for key, _ in candidates if key in selected_set]
+        for key in selected:
             self.memories[key].retrieval_count += 1
-        return ranked[:top_k]
+        return selected
 
     def rank_from_candidates(self, candidates, utility=None, weight=0.,
-                             cold_start_bonus=0., rank_fusion=False):
+                             cold_start_bonus=0., rank_fusion=False,
+                             rank_fusion_margin=0.):
         """Return the full deterministic utility-adjusted candidate ranking."""
         if (not candidates or not np.isfinite(weight) or weight < 0
-                or not np.isfinite(cold_start_bonus) or cold_start_bonus < 0):
+                or not np.isfinite(cold_start_bonus) or cold_start_bonus < 0
+                or not np.isfinite(rank_fusion_margin)
+                or rank_fusion_margin < 0):
             raise ValueError("Invalid candidates, utility weight, or cold-start bonus")
+        candidate_keys = [key for key, _ in candidates]
+        if len(set(candidate_keys)) != len(candidate_keys):
+            raise ValueError("Candidate memory IDs must be unique")
         scored = []
         candidate_count = len(candidates)
         for position, (key, sim) in enumerate(candidates):
+            if not np.isfinite(float(sim)):
+                raise ValueError("Candidate scores must be finite")
             utility_term = 0.
             exposure = 0.
             confidence = 0.
@@ -85,29 +101,47 @@ class MemoryBank:
                 cold_term = (cold_start_bonus * (1. - confidence)
                              / np.sqrt(1. + exposure))
             if rank_fusion:
-                # BM25 scores are query- and corpus-dependent.  Use only the
-                # deterministic within-pool rank as the retrieval prior, so
-                # the utility term has a comparable scale across questions.
+                # Use deterministic within-pool rank as the lexical prior.
                 lexical_term = 1. - position / max(1, candidate_count - 1)
                 score = lexical_term + utility_term + cold_term
             else:
                 score = float(sim) + utility_term + cold_term
             scored.append((key, float(score), position))
         if rank_fusion:
-            order = sorted(scored, key=lambda x: (-x[1], x[2], x[0]))
-        else:
-            order = sorted(scored, key=lambda x: (-x[1], x[0]))
+            # A raw score sort lets tiny, uncertain utility differences swap
+            # adjacent BM25 items. With a positive margin, a swap is allowed
+            # only when the right item beats the current left item by more than
+            # the margin. Insertion order preserves lexical order on ties.
+            order_ids = [key for key, _, _ in sorted(
+                scored, key=lambda x: (x[2], x[0]))]
+            score_by_id = {key: score for key, score, _ in scored}
+            for index in range(1, len(order_ids)):
+                cursor = index
+                while cursor > 0:
+                    right = order_ids[cursor]
+                    left = order_ids[cursor - 1]
+                    if score_by_id[right] > score_by_id[left] + rank_fusion_margin:
+                        order_ids[cursor - 1], order_ids[cursor] = right, left
+                        cursor -= 1
+                    else:
+                        break
+            return order_ids
+        order = sorted(scored, key=lambda x: (-x[1], x[0]))
         return [key for key, _, _ in order]
 
     def retrieve(self, query_embedding, candidate_count, top_k, utility=None,
-                 weight=0., cold_start_bonus=0., rank_fusion=False):
+                 weight=0., cold_start_bonus=0., rank_fusion=False,
+                 rank_fusion_margin=0., preserve_selected_order=False):
         if (not 1 <= top_k <= candidate_count or not np.isfinite(weight)
                 or weight < 0 or not np.isfinite(cold_start_bonus)
-                or cold_start_bonus < 0):
+                or cold_start_bonus < 0 or not np.isfinite(rank_fusion_margin)
+                or rank_fusion_margin < 0):
             raise ValueError("Require 1 <= top_k <= candidate_count and nonnegative weight")
         candidates = self.candidates(query_embedding, candidate_count)
         return self.select_from_candidates(candidates, top_k, utility, weight,
-                                           cold_start_bonus, rank_fusion)
+                                           cold_start_bonus, rank_fusion,
+                                           rank_fusion_margin,
+                                           preserve_selected_order)
 
     def save(self, path):
         Path(path).write_text(json.dumps([asdict(m) for m in self.memories.values()], ensure_ascii=False), encoding="utf-8")

@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 from typing import Iterable
 from collections import Counter
+from functools import lru_cache
 
 import numpy as np
 
@@ -240,6 +241,7 @@ class HashTfidfEncoder:
     def _tokens(self, text):
         return _TOKEN.findall(text.lower())
 
+    @lru_cache(maxsize=32768)
     def _bucket(self, token):
         return int.from_bytes(hashlib.blake2b(token.encode(), digest_size=4).digest(), "little") % self.n_features
 
@@ -247,8 +249,8 @@ class HashTfidfEncoder:
         values = np.zeros((len(texts), self.n_features), dtype=np.float32)
         for row, text in enumerate(texts):
             tokens = self._tokens(text)
-            for token in tokens:
-                values[row, self._bucket(token)] += 1.0
+            for token, count in Counter(tokens).items():
+                values[row, self._bucket(token)] += count
             if tokens:
                 values[row] /= len(tokens)
         norms = np.linalg.norm(values, axis=1, keepdims=True)
@@ -287,7 +289,7 @@ class BM25Index:
     def candidates(self, query, count):
         if count < 1 or not self.documents:
             raise ValueError("BM25 requires a positive count and at least one document")
-        query_terms = set(_TOKEN.findall((query or "").lower()))
+        query_terms = sorted(set(_TOKEN.findall((query or "").lower())))
         n_documents = len(self.documents)
         average_length = self.total_length / max(1, n_documents)
         scores = []
@@ -385,11 +387,14 @@ def new_methods(n_groups=8, concentration=12., grid_size=81,
     }
 
 
-def add_sessions(method: OnlineMethod, sessions: Iterable[LongMemSession], encoder):
+def add_sessions(method: OnlineMethod, sessions: Iterable[LongMemSession], encoder, vectors_by_id=None):
     new_rows = [s for s in sessions if s.session_id not in method.memories_seen]
     if not new_rows:
         return []
-    vectors = encoder.encode([s.text for s in new_rows])
+    vectors = (encoder.encode([s.text for s in new_rows]) if vectors_by_id is None else
+               np.asarray([vectors_by_id[s.session_id] for s in new_rows]))
+    if len(vectors) != len(new_rows) or not np.all(np.isfinite(vectors)):
+        raise ValueError("Session embeddings must be finite and match session rows")
     groups = {}
     for session, vector in zip(new_rows, vectors):
         group = method.grouper.assign(vector)

@@ -1,0 +1,26 @@
+# Canonical no-GPU audit for the RUMI main method.
+data_path: /root/autodl-tmp/Datasets/LongMemEval/longmemeval_s_cleaned.json
+seed: 42
+limit: null
+progress_every: 25
+embedding_features: 64
+n_groups: 8
+retrieval_backend: bm25
+fixed_candidate_pool: true
+bm25_k1: 1.2
+bm25_b: 0.75
+candidate_count: 20
+top_k: 5
+utility_weight: 0.25
+m3_utility_weight: 0.6
+methods: [M0, M1, M2, M3]
+history_scope: per_question
+reader_prompt_version: dated_anonymous_v1
+input_overflow_policy: error
+answer_mode: retrieval_only
+feedback_mode: none
+rank_fusion: true
+rank_fusion_preserve_selected_order: false
+m3_preserve_selected_order: true
+cold_start_bonus: 0.0
+m3_cold_start_bonus: 0.0

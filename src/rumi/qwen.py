@@ -76,14 +76,12 @@ class TransformersQwenClient:
 
     def chat(self, messages):
         prompt = self._prompt(messages)
-        inputs = self.tokenizer(
-            prompt, return_tensors="pt", truncation=True,
-            max_length=int(self.config.get("max_input_tokens", 16000)),
-        )
+        inputs, usage = self._encode_prompt(prompt)
         inputs = {key: value.to(self.input_device) for key, value in inputs.items()}
         generation = {
             "max_new_tokens": int(self.config.get("max_tokens", 256)),
-            "pad_token_id": self.tokenizer.pad_token_id or self.tokenizer.eos_token_id,
+            "pad_token_id": (self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None
+                             else self.tokenizer.eos_token_id),
             "do_sample": float(self.config.get("temperature", 0.6)) > 0,
         }
         if generation["do_sample"]:
@@ -96,4 +94,19 @@ class TransformersQwenClient:
             output = self.model.generate(**inputs, **generation)
         prompt_tokens = inputs["input_ids"].shape[1]
         text = self.tokenizer.decode(output[0][prompt_tokens:], skip_special_tokens=True)
-        return {"choices": [{"message": {"content": text}}]}
+        usage["completion_tokens"] = int(output.shape[1] - prompt_tokens)
+        return {"choices": [{"message": {"content": text}}], "usage": usage}
+
+    def _encode_prompt(self, prompt):
+        inputs = self.tokenizer(prompt, return_tensors="pt", truncation=False)
+        original_tokens = int(inputs["input_ids"].shape[1])
+        limit = int(self.config.get("max_input_tokens", 16000))
+        overflow = original_tokens > limit
+        if overflow:
+            if self.config.get("input_overflow_policy", "error") != "truncate":
+                raise ValueError(f"Reader prompt has {original_tokens} tokens, exceeding {limit}; "
+                                 "run CPU token-budget preflight before a GPU experiment")
+            inputs = self.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=limit)
+        return inputs, {"original_prompt_tokens": original_tokens,
+                        "prompt_tokens": int(inputs["input_ids"].shape[1]),
+                        "prompt_truncated": overflow}
